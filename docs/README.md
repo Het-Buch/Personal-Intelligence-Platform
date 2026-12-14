@@ -7,7 +7,7 @@ Start with the [PRD](product/PRD.md) for the agreed scope and business rules. Us
 | Topic | Document |
 |---|---|
 | Product scope, module rules, and acceptance criteria | [PRD](product/PRD.md) |
-| Interaction design and critical workflows | [Design](design/DESIGN.md) · [Flows](design/FLOWS.md) |
+| Interaction design and critical workflows | [Design](design/DESIGN.md) · [Flows](design/FLOWS.md) · [Entertainment wireframe](design/ENTERTAINMENT_WIREFRAME.md) |
 | System boundaries, context and decisions | [Architecture](architecture/ARCHITECTURE.md) · [Context](architecture/CONTEXT.md) · [Decisions](architecture/DECISIONS.md) |
 | Stack, interfaces, providers, runtime memory and tools | [Technical requirements](technical/TECHNICAL_REQUIREMENTS.md) · [Memory](technical/MEMORY.md) · [Tooling](technical/TOOLING.md) |
 | Delivery order, current work and release evidence | [Implementation plan](planning/IMPLEMENTATION_PLAN.md) · [Tasks](planning/TASKS.md) · [Testing](planning/TESTING.md) · [Versioning](planning/VERSIONING.md) |

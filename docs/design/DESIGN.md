@@ -14,7 +14,7 @@ The private workspace presents short, evidence-backed decisions alongside each m
 | Investments | Holdings, cash, watchlists, segments, valuation time, INR/USD, charges, dividends, and exposure. A decision card shows what changed, the proposed action, entry range, expiry, eligible quantity, holding window, review or exit conditions, alternatives, and dated evidence. Use readable price ranges on cards and show MACD, RSI, and other supporting measurements in the evidence details. |
 | IPOs | Upcoming/open/listed issues, dates, official terms, allotment assumptions, subscription evidence, amount blocked, risks and decision. |
 | Expenses | Import preview, reconciliation queue, monthly totals, actionable savings, recurring items, obligations, reserves and the current cash summary. |
-| Entertainment | Movie cards show title, year, official runtime for the named version, reason for the pick, verified Meter values, a direct Moctale link, and a link to the verified high-resolution wallpaper at its original source and a preview where permitted. Save finalised picks and allow voluntary post-watch feedback from their history. The area also covers series, cinema comparisons and music discovery. |
+| Entertainment | Movie cards show title, year, official runtime for the named version, reason for the pick, verified Meter values, a direct Moctale link, and a link to the verified high-resolution wallpaper at its original source and a preview where permitted. Add downloaded movies and shows, correct proposed matches, save finalised picks and add optional marks or post-watch ratings. The area also covers cinema comparisons and music discovery. |
 | Shopping, technology and career | Ranked findings with evidence, filters, saved items, status, and actions that match domain permissions. |
 | Decisions and jobs | History of recommendations, scheduled or missed tasks, retries, failures, approvals, and observed outcomes. Surface when an output is stale, awaiting evidence or awaiting approval. |
 | Settings | Local-data scope, permissions, notification priorities, quiet hours, preference correction, exports and deletion request, model/provider settings and emergency stop. |
@@ -28,6 +28,14 @@ The private workspace presents short, evidence-backed decisions alongside each m
 - **Accessibility.** Plan keyboard order, visible focus, screen-reader labels, text for relevant images, contrast, small-screen layouts, and error messages associated with inputs. Use ordinary tables or text summaries as alternatives to charts.
 - **Charts.** Start with portfolio trend, holdings concentration, allocation, expense trends, and decision outcomes. Label currencies, time range, source time and units. Provide underlying numbers. Advanced charts should answer an explicit question.
 - **Offline.** Indicate the last successful job and any missed run. Resolve overdue local work when the laptop returns. Optional remote data remains subject to source terms and quota limits.
+
+## Entertainment collection
+
+- **Add collection.** Choose a local folder once or paste one title per line. Show the connected folder, last successful scan, and new items awaiting review. Provide Scan now and Disconnect controls. A disconnected or unavailable folder leaves saved titles and reviews accessible.
+- **Review matches.** Show the original name beside the recognised title, release year and movie or show type. Give the owner controls to correct, skip or confirm rows. Make unresolved matches visible and allow the owner to save the resolved rows first.
+- **Collection and saved picks.** Offer optional **Loved**, **Liked**, **Didn't like** and **Not watched** marks. Leave unmarked imports at **Watch status unknown**. Explain that choosing a reaction also records the title as watched.
+- **After watching.** Save a score out of 10 and optionally a few words from the title details. Show when feedback is saved. Allow editing or removing it. Use the latest saved feedback the next time recommendations are generated. Keep the optional verdict on how well a recommendation fit separate from the title score.
+- **Design preview.** Follow the [Entertainment wireframe](ENTERTAINMENT_WIREFRAME.md) to walk through sample collection, correction and rating screens.
 
 ## Public portfolio phase
 

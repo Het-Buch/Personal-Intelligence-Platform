@@ -53,6 +53,13 @@ When the laptop sleeps or shuts down, the runner stops. On startup, it finds mis
 3. A corrected statement, closed reservation or newly blocked amount invalidates dependent allocations. Recompute against the latest state before recommending a quantity.
 4. Investments receives the authorised summary fields. Raw bank data and statement storage stay with Expenses.
 
+## Local movie and show collection
+
+1. From Entertainment, choose an authorised folder on the laptop or paste a title list. A folder choice can persist for automatic name discovery. A pasted list can carry optional year, type and existing feedback using the [import format](../technical/TECHNICAL_REQUIREMENTS.md#local-media-collection).
+2. Preview the original name and proposed title, year and type. The owner can correct, confirm or skip each match. Stage unresolved titles for review, and save the confirmed entries in one repeatable import. A new series episode can attach to the same series entry.
+3. Discover newly added names on scheduled scans and on startup after a missed run. Put new names in the review queue and reuse accepted matches for unchanged entries. Restart, repeat scans and overlapping pasted lists leave confirmed titles and feedback intact. A missing folder or file updates availability only. Disconnect stops discovery and leaves saved records accessible.
+4. On a collection or saved pick detail, the owner may leave the title unmarked or choose **Loved**, **Liked**, **Didn't like** or **Not watched**. The first three confirm watched status. A post-watch score or note can be added after confirming viewing. A saved score is available to the next recommendation run. Neither importing a work nor detecting it on disk confirms that it was watched.
+
 ## Movie recommendation and bucket list
 
 ```mermaid
@@ -84,7 +91,7 @@ flowchart TD
     Save -->|Other shown titles| Pass
 ```
 
-An explicitly watched title is excluded unless the owner requests rewatch suggestions. A local download provides an interest signal. Ambiguous title or version matches go to verification. If too few movie cards qualify, show the smaller shortlist and identify the missing evidence. Finalising a title saves it once and leaves it pending until the owner confirms they watched it. Keep it and its review in history after viewing. Save to external destinations only within the owner's existing authorisation. Similar identity checks apply to music before writing to any authorised discovery playlist.
+An explicitly watched title is excluded unless the owner requests rewatch suggestions. A confirmed collection import provides an interest signal and records local availability when detected. Ambiguous title or version matches go to verification. If too few movie cards qualify, show the smaller shortlist and identify the missing evidence. Finalising a title saves it once and leaves it pending until the owner confirms they watched it. Keep it and its review in history after viewing. Save to external destinations only within the owner's existing authorisation. Similar identity checks apply to music before writing to any authorised discovery playlist.
 
 An explicit pass applies to that title only. Finalising the shortlist atomically saves the pick, records its selection, and records pass outcomes for the other shown titles. A prior explicit pass on an alternative counts once. If the owner changes their mind and selects a title they passed on, the selection supersedes the pass. Skip explanations and post-watch reviews are optional. There are no follow-up questions on ordinary passes and no recurring review prompts. If the owner volunteers feedback, keep what they actually said and apply the learning rules in [product memory](../technical/MEMORY.md#movie-preferences).
 
