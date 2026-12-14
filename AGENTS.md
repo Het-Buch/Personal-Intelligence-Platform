@@ -15,9 +15,9 @@
 ## Development workflow
 
 - Start with [project context](docs/architecture/CONTEXT.md), the [decision register](docs/architecture/DECISIONS.md), and the [task register](docs/planning/TASKS.md) for the current scope and accepted constraints.
-- Use Ponytail's [design and implementation guidance](https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail/SKILL.md) and [review guidance](https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail-review/SKILL.md). Read the affected paths, reuse existing capabilities, and choose the smallest complete change. Preserve validation, permissions, accessibility and data integrity.
+- Use project-local [Ponytail](.claude/skills/ponytail/SKILL.md) and [Ponytail review](.claude/skills/ponytail-review/SKILL.md). See the [skill inventory](.agents/skills/README.md) for other skills. Read the affected paths, reuse existing capabilities, and choose the smallest complete change. Preserve validation, permissions, accessibility and data integrity.
 - Use the project-local `venv/` for Python. The environment, temporary `.work/` files and local transcript stay outside version control.
-- Keep implementation and independent review separate. Use [tooling](docs/technical/TOOLING.md) to choose review support, then execute the acceptance checks and inspect the resulting state before marking the work complete.
+- Follow the [Claude Code and Codex handoff](docs/planning/AGENT_WORKFLOW.md). Keep implementation and independent review separate. Use [tooling](docs/technical/TOOLING.md) to choose review support, then execute the acceptance checks and inspect the resulting state before marking the work complete.
 - Critical disagreement is mandatory. Challenge consequential assumptions from the owner and agents using the requirements and evidence. Record the reason, the strongest practical alternative, and what test or finding would change the decision.
 - Follow [testing](docs/planning/TESTING.md) and [versioning](docs/planning/VERSIONING.md). Keep acceptance and release status tied to actual evidence.
 - Use the [documentation index](docs/README.md) to find the current product, design and delivery documents.
