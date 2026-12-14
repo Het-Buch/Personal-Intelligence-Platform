@@ -22,5 +22,8 @@ Record the decision, status, rationale, and evidence here. When a decision chang
 | D-016 | Proposed | Evaluate code-review-graph on the first real application diff. Verify it adds useful review context without exposing local private data or changing unrelated setup. |
 | D-017 | Accepted | Critical disagreement is mandatory. Neither the owner nor any agent is presumed correct. Challenge consequential assumptions with evidence, an alternative and an explicit verification condition. Independent review and executed evidence remain required. |
 | D-018 | Accepted | Version the documentation, code, API contracts, schema migrations, decision rules, prompts, and release evidence. |
+| D-019 | Accepted | 14 December 2026. The investment workflow requires no Angel One account or broker credentials. Holdings and fills come from owner entry or permitted imports. The owner continues to execute trades. |
+| D-020 | Accepted | 14 December 2026. Equity decisions use entry ranges and evidence-based holding windows with explicit review or exit conditions. Include feature engineering with MACD and RSI. The individual decision rules and their performance require validation. |
+| D-021 | Proposed | 14 December 2026. Use permitted end-of-day files as the zero-cost price path. `yfinance` is the candidate for automated collection. Yahoo's India terms require prior permission for automated collection. Enable the adapter only when permission and coverage for the intended use are verified. See [provider acceptance](../technical/TECHNICAL_REQUIREMENTS.md#provider-acceptance). |
 
 See [technical requirements](../technical/TECHNICAL_REQUIREMENTS.md) for candidate evaluation criteria and [tasks](../planning/TASKS.md) for the current work queue.

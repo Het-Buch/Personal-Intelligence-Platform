@@ -25,10 +25,10 @@ The preview belongs to its owner and records the parser version and input finger
 ```mermaid
 flowchart TD
     Run[Claim scheduled run]
-    Data[Load permitted prices and portfolio version]
+    Data[Load permitted end-of-day prices, confirmed fills and portfolio version]
     Fresh{Valid and fresh for this action?}
     Degraded[Record degraded state and show available history]
-    Calc[Evaluate exposure and investment scenarios]
+    Calc[Compute features and evaluate exposure, scenarios and open positions]
     Rules[Apply evidence, capital and permission rules]
     Record[Commit decision, report and delivery intent]
     Deliver[Send authorised notification once or reconcile]
@@ -38,6 +38,13 @@ flowchart TD
 ```
 
 When the laptop sleeps or shuts down, the runner stops. On startup, it finds missed or expired jobs and applies the configured catch-up policy. A duplicate job can reuse or resume a recorded run. If a delivery succeeds but the app misses the response, the adapter reconciles through a provider receipt or idempotency key where available. If neither is available, put the action into review before re-sending. Notifications and manual report refreshes never submit orders.
+
+### Equity entry, holding and exit
+
+1. A watchlist setup shows an entry price range, the conditions that must still hold, and when the setup expires. The setup is eligible from the first full trading session after publication. If it expires before an entry or no setup qualifies, return **Wait** with the reason.
+2. A price touching the range during an eligible session is a signal to review. The owner records the actual fill through manual entry or import. Count the session after the recorded fill as holding day 1 using the exchange calendar. The fill date and price drive position-specific calculations.
+3. Review open positions after each valid market close. A target range, adverse price level, or changed thesis can prompt an earlier exit recommendation. At the end of the estimated window, reassess and show **Hold**, **Reduce**, or **Exit** with the reason. A predefined time-based exit can trigger an exit recommendation. The owner decides and executes every trade. For longer-term positions, show a dated review and thesis conditions.
+4. Display the data session and freshness with each decision. Use daily high and low for price-based exit checks starting with the first full trading session after the fill. The fill-session bar cannot establish a post-fill threshold hit. A completed eligible daily bar can show that a level was reached. When both thresholds were inside one bar, flag the event order as unknown. Gaps and ambiguous bars cannot establish an execution price, sequence, or fill.
 
 ## Expenses to investable cash
 

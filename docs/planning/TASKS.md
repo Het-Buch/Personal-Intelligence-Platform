@@ -8,7 +8,7 @@ This is the development work queue. The app’s persistent task and job state is
 | T-002 · Design document set | Draft complete | Primary and supporting files are cross-linked. Local link and requirement coverage checks ran. Independent design review is T-010. |
 | T-003 · Local Python environment | Complete | Verified venv Python 3.13.12 and bundled pip 25.3. The environment is excluded from version control. |
 | T-004 · Settle first milestone | Pending | Owner validates phase order and selects first input files or synthetic fixtures. |
-| T-005 · Verify zero-cost data options | Pending | Publish provider feasibility for market prices, portfolio imports and later domains. Cover terms, freshness, quota, and local fallback. |
+| T-005 · Verify zero-cost data options | Pending | Publish provider feasibility for market prices, portfolio imports and later domains. Verify the permitted end-of-day file path and its format. For `yfinance`, document permission and confirm freshness, coverage and rate limits before use. |
 | T-006 · Close initial ownership and job contracts | Pending | Agree private scopes, request idempotency, job state/lease transitions, stale-data policy, and release evidence. |
 | T-007 · Review project tooling | Pending application code | Apply Ponytail to dependency choices now. Run a local code-review-graph evaluation on the first real application diff. Evaluate other specifically requested tools at the stage they support. |
 | T-008 · Verify first end-to-end run | Pending design approval | Execute local import-to-report flow and inspect stored reports, evidence, duplicate handling, and stale-data guards. |

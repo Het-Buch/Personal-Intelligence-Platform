@@ -11,7 +11,7 @@ The private workspace presents short, evidence-backed decisions alongside each m
 | View | What the owner needs to see or do |
 |---|---|
 | Home | Latest signed-in workspace, relevant alerts, status of scheduled work, and dated decision cards. Every card opens its source evidence and associated history. |
-| Investments | Holdings, cash, watchlists, segments, valuation time, INR/USD, charges, dividends, and exposure. A decision card includes what changed, proposed action, quantity and horizon where relevant, rationale, alternatives, and invalidation conditions. |
+| Investments | Holdings, cash, watchlists, segments, valuation time, INR/USD, charges, dividends, and exposure. A decision card shows what changed, the proposed action, entry range, expiry, eligible quantity, holding window, review or exit conditions, alternatives, and dated evidence. Use readable price ranges on cards and show MACD, RSI, and other supporting measurements in the evidence details. |
 | IPOs | Upcoming/open/listed issues, dates, official terms, allotment assumptions, subscription evidence, amount blocked, risks and decision. |
 | Expenses | Import preview, reconciliation queue, monthly totals, actionable savings, recurring items, obligations, reserves and the current cash summary. |
 | Entertainment | Movies/series with known watch status and verified Moctale fields, cinema comparison, and music discovery with clear preview/approval states. |
