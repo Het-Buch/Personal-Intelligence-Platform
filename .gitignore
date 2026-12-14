@@ -1,0 +1,8 @@
+/venv/
+/.work/
+/.code-review-graph/
+/docs/transcripts/
+__pycache__/
+.env
+.env.*
+!.env.example

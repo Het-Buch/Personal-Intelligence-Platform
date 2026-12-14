@@ -1,0 +1,26 @@
+# Project context and handoff
+
+The owner wants a production-grade private personal intelligence platform with evidence-based decisions and a **₹0/month recurring service budget**. The first runtime is designed for their Windows laptop. During design, use synthetic or owner-approved local data. The personal portfolio website is a separate later public phase.
+
+## Sources of truth
+
+| Question | Read |
+|---|---|
+| What was discussed verbatim? | [Scoped transcript and figures](../transcripts/Full%20Discussion%20Transcript.html) |
+| What must the product do? | [PRD](../product/PRD.md) |
+| What decisions were actually accepted? | [Decision register](DECISIONS.md) |
+| Who owns each boundary? | [Architecture](ARCHITECTURE.md) |
+| How are the workflows expected to behave? | [Design](../design/DESIGN.md) and [flows](../design/FLOWS.md) |
+| Which contracts and candidate tools apply? | [Technical requirements](../technical/TECHNICAL_REQUIREMENTS.md) and [memory design](../technical/MEMORY.md) |
+| What is the next approved work? | [Implementation plan](../planning/IMPLEMENTATION_PLAN.md) and [tasks](../planning/TASKS.md) |
+| What evidence and version apply? | [Testing](../planning/TESTING.md) and [versioning](../planning/VERSIONING.md) |
+
+## Context to carry into each task
+
+1. Read [workspace rules](../../AGENTS.md), the relevant requirement IDs, and the latest decisions before making an architectural change.
+2. State the scope, expected result, allowed data, and verification the task needs. Track assumptions and evidence in the task register or the review record.
+3. Keep project memory deliberately curated. Store durable decisions, contracts, and task status here. Keep raw private datasets and credentials out of developer context, fixtures, review logs, and code indexes.
+4. Treat the pasted research lists as inputs for evaluation. A named library or service becomes a dependency when its role is established and a decision records the result.
+5. Hand work from builder to independent reviewer, and from reviewer to executed verification. Use the real results to decide whether to ship.
+
+Product memory is described separately in [memory design](../technical/MEMORY.md). It contains the owner's authorised runtime state. These Markdown files are context for people and development agents.

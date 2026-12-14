@@ -1,0 +1,44 @@
+# Implementation plan
+
+**Proposed order · 14 December 2026**
+
+Work proceeds after requirements and design acceptance. The [task register](TASKS.md) tracks work status. The [PRD](../product/PRD.md), [decision register](../architecture/DECISIONS.md), and [technical requirements](../technical/TECHNICAL_REQUIREMENTS.md) govern scope. Every stage uses the zero-recurring-cost baseline in [AGENTS.md](../../AGENTS.md), [testing standard](TESTING.md), and [versioning policy](VERSIONING.md).
+
+| Phase | Scope | Exit evidence |
+|---|---|---|
+| 0. Design | Finalise access boundaries, evidence contracts, retention, job lifecycle, data source criteria and zero-cost paths. Keep all agreed domain requirements traceable. | Review docs against the transcript. Validate any paid/free dependency assumptions and unresolved items for phase 1. Confirm the first slice with owner. |
+| 1. Local foundation | Versioned developer environment, migrations, identity/ownership, structured evidence, local runner and fixtures. Choose minimal runtime dependencies and document their purpose. | Start on Windows using the project setup. Run transaction, permission and crash-recovery checks with synthetic users. Restore a local backup and verify counts/ownership. |
+| 2. First vertical slice | End-of-day Indian stocks, manual holdings and watchlists, permitted import, prices, exposure and local daily report. | Import representative fixtures twice, run a scheduled report, simulate interruption and replay, inspect the resulting holdings and report. Test stale or missing price suppression and record evidence. |
+| 3. Expenses and allocation | Statement preview and reconciliation, savings, obligations, reserves and a dated cash interface to investments. | Verify overlaps, transfers and refunds. Apply a correction while an allocation is queued and confirm a valid recomputation with each reservation counted once. |
+| 4. Equity and IPO depth | US/fractional support, FX, corporate actions, valuation and decision history, positions and exits, source-proven charges and tax logic, mainboard/SME IPOs, benchmarks and backtests. | Test currency and decimal rounding, dated inputs, unsupported rules, corporate actions, blocked cash and point-in-time evaluation. Confirm the app offers no execution path for trades or IPOs. |
+| 5. Entertainment and memory | Movies and series first, then cinema and music. Add scoped learning and approved collection writes. | Validate score 79.99/80/above 80, missing ratings, ambiguous titles, known viewing history, duplicate playlist entries, revoked approvals, and memory correction/removal. |
+| 6. Shopping, technology and career | Source adapters, ranked findings, saved lists, approval gates and cross-module summaries. | Compare source evidence and affordability, test ranking and correction examples, and verify approval requirements for each supported external action. |
+| 7. Private app readiness | Responsive screens, authentication, forms, charts, import and settings flows, notifications, recovery, accessibility and documentation. Validate local operation under actual usage. | Run independent review plus end-to-end, permission, accessibility, backup/restore and performance checks. Exercise the actual app and inspect data and logs. |
+| 8. Public professional portfolio | Separate static or low-complexity public site with owner-approved content and contact behaviour. Reuse only approved professional data. | Test publication, accessibility, 404, metadata and sharing, form behaviour, image delivery, and applicable policy/consent requirements. Verify isolation from the private app. |
+
+An optional free remote experiment can fetch permitted public data at any phase that demonstrates a need. Verify coverage, delay, quota behaviour, and recovery while the laptop is off. Keep the local and manual paths. Additional services, automated third-party integrations and live subscriptions follow evidence and owner decisions.
+
+## Requirement-to-verification coverage
+
+| Requirement IDs | Evidence owner and phase |
+|---|---|
+| CORE-01, CORE-02, NFR-02 | Foundation and feature tests in phases 1–7. Verify domain permissions, idempotent staged imports, export and backup restoration. |
+| CORE-03, CORE-05 | Phase 2 and each module expansion. Inspect decisions, freshness, missed runs, alert dedupe, and retries. |
+| CORE-04 | Phases 2, 4–7. Exercise approvals for exact changes, revocation, kill switch, audit, and manual finance execution. |
+| CORE-06 | Phase 5 and subsequent module additions. Test context scope, corrections and preference learning. |
+| NFR-01, NFR-03, NFR-04 | Every phase. Track cost, test degraded states and require independent review with reproducible checks. |
+| INV-01, INV-02, INV-03, IPO-01 | Initial phase 2, broader phase 4. Verify imported amounts, market eligibility, decision guards, benchmarks, corporate actions and IPO reservations. |
+| EXP-01 | Phase 3. Reconciliation, savings and investable cash with obligations. |
+| MOV-01, CIN-01, MUS-01 | Phase 5. Evidence gate, taste, viewing status, theatre comparisons and authorised playlist flow. |
+| SHP-01, TEC-01, CAR-01 | Phase 6. Source evidence, fit, expiry and action boundaries. |
+| WEB-01 | Phase 8. Publication approval, accessibility, public metadata and finance/data isolation. |
+
+## Build and release workflow
+
+1. **Controller.** Define acceptance criteria, context, file or workflow boundaries, and tests to run. Use the [project context](../architecture/CONTEXT.md) before selecting infrastructure.
+2. **Builder.** Use Ponytail’s simple-first approach. Reuse the repository’s patterns and prefer the least new machinery that satisfies the entire task. Preserve authorisation, recovery, accessibility and correctness.
+3. **Independent reviewer.** Inspect the requirement and real diff, challenge assumptions, trace affected callers and assess security, state, failure paths and evidence. Evaluate code-review-graph as a tool for code context when application code is present. The reviewer can use the graph and still inspect the affected source and tests.
+4. **Execute and verify.** Run the specific checks, exercise the feature, test relevant failure paths, and inspect persisted state and audit events. Record the command, fixture, actual outcome, and unsatisfied checks.
+5. **Ship.** The owner accepts the result after independent review and execution. Configure release cooldowns or repository controls only after their scope, cost, effect and ownership are decided and tested.
+
+Keep build/test evidence in .work/ during a run. Keep approved design, decision and delivery records in the documentation folders.

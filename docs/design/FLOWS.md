@@ -1,0 +1,77 @@
+# Critical workflows
+
+[Design](DESIGN.md) · [Architecture](../architecture/ARCHITECTURE.md) · [Technical contracts](../technical/TECHNICAL_REQUIREMENTS.md)
+
+## Portfolio or statement import
+
+```mermaid
+flowchart TD
+    Start[Select local file or enter records]
+    Check[Check permission and parse]
+    Preview[Preview valid rows, conflicts and duplicates]
+    Review{Confirm resolved import?}
+    Commit[Commit accepted rows and job together]
+    Refresh[Run refresh and show latest state]
+    Reject[Retain preview for correction]
+    Start --> Check --> Preview --> Review
+    Review -->|Yes| Commit --> Refresh
+    Review -->|No| Reject --> Preview
+```
+
+The preview belongs to its owner and records the parser version and input fingerprint. Import confirmation references that preview and its version. A repeat confirmation resolves to the original result. Two overlapping statement uploads are reconciled by account and transaction identity before they affect totals. Ambiguous matches remain visible for manual resolution. A correction updates the relevant read model or generates a new cash summary while keeping the prior evidence trace.
+
+## Scheduled investment monitoring
+
+```mermaid
+flowchart TD
+    Run[Claim scheduled run]
+    Data[Load permitted prices and portfolio version]
+    Fresh{Valid and fresh for this action?}
+    Degraded[Record degraded state and show available history]
+    Calc[Evaluate exposure and investment scenarios]
+    Rules[Apply evidence, capital and permission rules]
+    Record[Commit decision, report and delivery intent]
+    Deliver[Send authorised notification once or reconcile]
+    Run --> Data --> Fresh
+    Fresh -->|Yes| Calc --> Rules --> Record --> Deliver
+    Fresh -->|No| Degraded --> Record
+```
+
+When the laptop sleeps or shuts down, the runner stops. On startup, it finds missed or expired jobs and applies the configured catch-up policy. A duplicate job can reuse or resume a recorded run. If a delivery succeeds but the app misses the response, the adapter reconciles through a provider receipt or idempotency key where available. If neither is available, put the action into review before re-sending. Notifications and manual report refreshes never submit orders.
+
+## Expenses to investable cash
+
+1. Expense analysis computes a versioned cash summary with as-of time, validity, currency, estimated available cash, and relevant obligations and reserves.
+2. Investments checks the validity window and subtracts only its verified pending commitments whose amounts are not already included. Each reservation carries a unique reference, owner and expiry.
+3. A corrected statement, closed reservation or newly blocked amount invalidates dependent allocations. Recompute against the latest state before recommending a quantity.
+4. Investments receives the authorised summary fields. Raw bank data and statement storage stay with Expenses.
+
+## Movie recommendation and bucket list
+
+```mermaid
+flowchart TD
+    Discover[Discover title and year]
+    Resolve[Match Moctale page and Meter values]
+    Gate{Verified Perfection plus Go For It above 80?}
+    Hold[Hold for missing data or record ineligible]
+    Taste[Check taste and known viewing history]
+    Result{Suitable and new to owner?}
+    Skip[Record reason without adding]
+    Offer[Recommend or add within approved scope]
+    Learn[Learn from owner feedback]
+    Discover --> Resolve --> Gate
+    Gate -->|Pass| Taste --> Result
+    Gate -->|Unknown or fail| Hold
+    Result -->|Yes| Offer --> Learn
+    Result -->|No| Skip
+```
+
+An explicitly watched title is excluded unless the owner requests rewatch suggestions. A local download is an interest signal. Ambiguous title/year matches go to review. Similar identity checks apply to music before writing to any authorised discovery playlist.
+
+## Approved action
+
+A proposal records its actor, target, inputs, effect, scope and expiry. An approval is bound to that version. Before execution the worker rechecks permission, target version, remaining budget, and kill-switch state. Approvals for changes that have been edited, expired or revoked are invalid. Results record evidence of execution or a failure state. Trade and IPO recommendations stop at an owner-executed step outside the agent.
+
+## External outage, quota or missing input
+
+Use the last verified snapshot as history with its timestamp. Disable outputs whose freshness conditions fail. Preserve locally confirmed records. If a free quota is reached, surface the state and queue permitted work for a later run or manual import. The workflow cannot choose a paid fallback autonomously.
