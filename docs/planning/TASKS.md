@@ -12,7 +12,7 @@ This is the development work queue. The app’s persistent task and job state is
 | T-006 · Close initial ownership and job contracts | Pending | Agree private scopes, request idempotency, job state/lease transitions, stale-data policy, and release evidence. |
 | T-007 · Review project tooling | Pending application code | Apply Ponytail to dependency choices now. Run a local code-review-graph evaluation on the first real application diff. Evaluate other specifically requested tools at the stage they support. |
 | T-008 · Verify first end-to-end run | Pending design approval | Execute local import-to-report flow and inspect stored reports, evidence, duplicate handling, and stale-data guards. |
-| T-009 · Validate follow-on phases | Pending | Resolve sources, personal media/playlist destinations, budgets and approval behaviour for each phase in the [implementation plan](IMPLEMENTATION_PLAN.md). |
+| T-009 · Validate follow-on phases | Pending | Resolve sources, personal media/playlist destinations, budgets and approval behaviour for each phase in the [implementation plan](IMPLEMENTATION_PLAN.md). Document representative Moctale, official runtime and non-TMDB wallpaper coverage and permissions. Verify the pick, pass and post-watch learning workflow. |
 | T-010 · Independent design review | Pending | Challenge the initial baseline against ownership, data privacy, zero-cost operation, task recovery, and user journeys. Record accepted changes in the decision register. |
 | T-011 · Testing and versioning | Draft complete | [Testing plan](TESTING.md) and [versioning policy](VERSIONING.md) are linked and mapped to the initial milestone. Application test and release evidence begins with implementation. |
 

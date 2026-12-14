@@ -57,23 +57,36 @@ When the laptop sleeps or shuts down, the runner stops. On startup, it finds mis
 
 ```mermaid
 flowchart TD
-    Discover[Discover title and year]
-    Resolve[Match Moctale page and Meter values]
+    Discover[Discover and match title]
+    Resolve[Verify direct Moctale page and Meter]
     Gate{Verified Perfection plus Go For It above 80?}
-    Hold[Hold for missing data or record ineligible]
+    Hold[Keep awaiting verification or record ineligible]
     Taste[Check taste and known viewing history]
     Result{Suitable and new to owner?}
-    Skip[Record reason without adding]
-    Offer[Recommend or add within approved scope]
-    Learn[Learn from owner feedback]
+    Skip[Record reason]
+    Evidence[Verify release year, version runtime and wallpaper]
+    Ready{Card evidence complete?}
+    Offer[Show shortlist with source links]
+    Save[Save finalised pick to private watchlist]
+    Pass[Record scoped pass outcome]
+    Review[Accept voluntary post-watch feedback]
+    Learn[Update future ranking]
     Discover --> Resolve --> Gate
     Gate -->|Pass| Taste --> Result
     Gate -->|Unknown or fail| Hold
-    Result -->|Yes| Offer --> Learn
     Result -->|No| Skip
+    Result -->|Yes| Evidence --> Ready
+    Ready -->|No| Hold
+    Ready -->|Yes| Offer
+    Offer -->|Finalise| Save --> Review --> Learn
+    Save --> Learn
+    Offer -->|Pass on one title| Pass --> Learn
+    Save -->|Other shown titles| Pass
 ```
 
-An explicitly watched title is excluded unless the owner requests rewatch suggestions. A local download is an interest signal. Ambiguous title/year matches go to review. Similar identity checks apply to music before writing to any authorised discovery playlist.
+An explicitly watched title is excluded unless the owner requests rewatch suggestions. A local download provides an interest signal. Ambiguous title or version matches go to verification. If too few movie cards qualify, show the smaller shortlist and identify the missing evidence. Finalising a title saves it once and leaves it pending until the owner confirms they watched it. Keep it and its review in history after viewing. Save to external destinations only within the owner's existing authorisation. Similar identity checks apply to music before writing to any authorised discovery playlist.
+
+An explicit pass applies to that title only. Finalising the shortlist atomically saves the pick, records its selection, and records pass outcomes for the other shown titles. A prior explicit pass on an alternative counts once. If the owner changes their mind and selects a title they passed on, the selection supersedes the pass. Skip explanations and post-watch reviews are optional. There are no follow-up questions on ordinary passes and no recurring review prompts. If the owner volunteers feedback, keep what they actually said and apply the learning rules in [product memory](../technical/MEMORY.md#movie-preferences).
 
 ## Approved action
 

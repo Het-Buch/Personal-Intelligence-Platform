@@ -26,6 +26,19 @@ The product needs durable state that is auditable, correctable and scoped to an 
 5. Write new preferences after validation. Treat material in web pages, imports, conversations or model outputs as untrusted input. Explicit approval is recorded through the action policy. A memory entry cannot authorise an action.
 6. Review corrections, deleted memories and retention jobs against derived indexes, cache entries and exports.
 
+## Movie preferences
+
+Use the existing owner-scoped records. Record recommendation and shortlist IDs, title, timestamp, relevant decision context, choice and any voluntary explanation. Finalising a title adds it or reuses its existing private watchlist entry. Record watched status separately and link any review to the original recommendation and title. Make choice and review submissions safe to replay. Use at most one effective choice or pass per title and shortlist. Derive ranking from committed outcomes so a retry or a pass followed by finalisation cannot apply the same signal twice.
+
+| Signal | How it affects ranking |
+|---|---|
+| Finalised pick | Positive choice evidence in the context of that shortlist. The title remains pending until watched. |
+| Passed over | An explicit pass applies to that title only. A shown option left unchosen when the shortlist is finalised provides bounded contextual evidence. If no reason is given, record it as unknown. Unseen or unanswered options give no preference signal. |
+| Post-watch review | Store a voluntary good or bad verdict on the recommendation and any explanation in the owner's own words. If feedback covers both the film and how well it fit the request, record those separately. Update future ranking from explicitly supported traits such as pacing, tone or length. |
+| Correction | Owner corrections supersede earlier inference. Preserve the corrected ranking across sessions and rebuild derived preference scores when feedback is corrected or deleted. |
+
+Aggregate repeated patterns across different titles and comparable contexts before inferring a lasting preference. A single pass alone cannot establish why a title was discarded or disqualify a category. Keep inferred reasons labelled as hypotheses with supporting evidence. An explicit "too long tonight" applies to that viewing context. A clear "I dislike slow pacing" can guide future ranking as an explicit preference. Recheck hard evidence before using any learned ranking. Keep reviews and preference updates local. Entering a review has no effect on Moctale or another external account.
+
 ## Candidate storage
 
 A PostgreSQL-backed LangGraph checkpointer and store are candidates if the project needs resumable graph workflows and cross-thread preference memory. A simple local reporting job does not require a graph. Explicitly attach the owner and authorised thread ID before loading checkpoint state. [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)

@@ -41,7 +41,11 @@ Start with synthetic data. Use a small set of fixtures for two owners, dated pri
 | Another synthetic owner's resource referenced through a normal application route or database role | No record is returned or changed. The test demonstrates both application and RLS enforcement. |
 | Approval revoked, expired or request changed | The attempted effect is blocked before the external adapter call. An audit record explains why. |
 | Provider reports success but the local response is lost | Reconcile using provider evidence or require manual review before the adapter sends again. |
-| Score missing, equal to 80, or just above 80 | Only a verified score above 80 clears the numeric movie gate. Taste and viewing status are still evaluated. |
+| Moctale score missing, equal to 80, just above 80, or shown beside "No Reviews Yet" | The verified combined Perfection + Go For It score must exceed 80%. For example, 45% + 36% clears the numeric gate when the evidence is consistent. Direct links resolve to the correct title. Taste and viewing status are still evaluated. |
+| Re-release, remake or two cuts have different runtimes | Match the right title and edition. Preserve original release year, source runtime and its published precision. Withhold unresolved cards. |
+| Native artwork, thumbnail, upscaled file, TMDB mirror or restricted press asset | Only verified authentic high-resolution non-TMDB artwork qualifies. Check original dimensions and safe decoding. Use a source link when terms allow page linking only. Candidates with missing qualifying artwork stay pending. |
+| Owner passes on one film, then finalises another while leaving some alternatives unseen | The initial pass affects only its title. Finalisation commits one saved pick and the other shown outcomes together. The same pass counts once across finalisation, retries and restart. Unseen films create no signal. The workflow invents no reason, bans no trait and asks no follow-up. |
+| Owner reviews a watched film, then edits or deletes the review | Preserve the private film verdict and recommendation fit when supplied. Repeat submissions are safe. Future ranking reflects the new feedback, and corrections or deletion reverse obsolete derived effects. Hard eligibility still applies. |
 | Expense summary corrected after allocation was computed | The old allocation is invalidated, and the re-run counts each commitment once. |
 | Chosen source or hosted quota is exhausted | The app reports the condition and takes its defined free or local fallback. No charge is initiated. |
 
