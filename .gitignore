@@ -1,5 +1,6 @@
 /venv/
 /.work/
+/private-data/
 /.code-review-graph/
 /docs/transcripts/
 __pycache__/
