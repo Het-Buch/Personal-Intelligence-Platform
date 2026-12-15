@@ -12,7 +12,7 @@ Use Git for local change history. Keep branches and commits scoped to changes th
 | Database | Number and track migrations with application releases. Test migrations against an empty database and a copy of a previous schema. Take and verify a backup before an irreversible migration and document a recovery path. |
 | Rules and prompts | Track rule and prompt revisions. A decision records which revision, data snapshot and evaluation or model configuration produced it, as applicable. Re-evaluating old data creates a new decision record. |
 | Dependencies, fixtures and tests | Lock direct dependency versions through the build setup when application code lands. Track fixture schemas and expected outcomes. Preserve the versions used in release evidence. |
-| Research and tools | Record upstream link, resolved version and feature actually used before installing or adopting a tool. Recheck changes to billing, permissions, data sharing and generated hooks on upgrade. |
+| Research and tools | Record upstream link, resolved version and feature actually used before installing or adopting a tool. Record license, edition and local cost. Recheck licensing, dependencies, billing, permissions, data sharing and generated hooks on upgrade. |
 
 ## Changes to prior decisions
 

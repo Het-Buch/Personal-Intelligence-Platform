@@ -12,6 +12,6 @@ Codex discovers skills in `.agents/skills/`. Claude Code discovers skills in `.c
 | Browser automation guidance | [agent-browser](../../.claude/skills/agent-browser/SKILL.md) | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser/tree/d0f06133e8e30f699c6ac7d435e4dd04c899beea) |
 | Shared graph query guidance | [code-review-graph](code-review-graph/SKILL.md) | [tirth8205/code-review-graph](https://github.com/tirth8205/code-review-graph/tree/7ba9d17ab6fd281026b914d8da4c0dc98d013474) |
 
-Figma supplies its skills through its official plugin. Load the file creation, design, and native prototyping skills in the editing client as needed. The Figma connector and edit access must be available in that client to create a prototype. [Figma skills](https://help.figma.com/hc/en-us/articles/39166810751895-Figma-skills-for-MCP).
+Use the project's [open-source and cost audit](../../docs/technical/TOOLING.md#supplied-repository-decisions) before installing or running new tooling. The local Entertainment wireframe serves as the design prototype.
 
 The browser and graph skills need their respective tools to execute. The project will verify the browser runtime against an owned app flow and the graph against the first application diff. The remaining repo research is tracked in [tooling](../../docs/technical/TOOLING.md).

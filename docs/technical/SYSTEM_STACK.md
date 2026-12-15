@@ -6,7 +6,7 @@
 
 This is the single list of what the whole system uses, for every module. Each item has a job and a phase. Phases follow the [implementation plan](../planning/IMPLEMENTATION_PLAN.md). Nothing from the owner's notes is dropped. An item that cannot help one user on one laptop yet has a named trigger instead of a date.
 
-Every tool is open source and free, as decided in [D-042](../architecture/DECISIONS.md). Where a named tool was closed, paid or barred from resale, an open tool does the same job, so no capability is dropped. The only closed parts are free things the owner already has: Windows, GitHub for storing the code, the owner's email account for alerts, and free data sources such as exchange price files.
+Every tool is open source and free, as decided in [D-042](../architecture/DECISIONS.md). Where a named tool was closed, paid or barred from resale, an open tool does the same job, so no capability is dropped. The only closed parts are free things the owner already has: Windows, GitHub for storing the code and running tests and security checks in Actions, the owner's email account for alerts, and free data sources such as exchange price files. The [tool audit](TOOLING.md#supplied-repository-decisions) holds the license and cost check for every tool here.
 
 ## How the parts connect
 
@@ -47,16 +47,16 @@ The UI never reaches the database directly. The agent reaches tools and data onl
 | Jobs, full stage | Redis broker, Celery workers, Celery Beat | Many jobs at once, `acks_late`, redelivery after a crash | 4 |
 | Reliability | Tenacity, short timeouts, exponential backoff with jitter, idempotency keys, circuit breaker, failed-job queue | A repeated or crashed job never acts twice | 1 |
 | Memory | LangGraph, Postgres checkpointer with a `thread_id` per conversation, Postgres store, pgvector embeddings | Resume conversations, remember preferences, search by meaning | 5 |
-| AI models | Open-weight models on the laptop through Ollama, routed by LiteLLM's open-source gateway | Small model for simple tasks, larger one for complex tasks, cached inputs, per-user budget, usage tracking, hard limits. Rules take over when no model fits | 5 |
+| AI models | Models with an OSI-approved license on their weights, run on the laptop through Ollama and routed by LiteLLM's open-source gateway | Small model for simple tasks, larger one for complex tasks, cached inputs, per-user budget, usage tracking, hard limits. Rules take over when no model fits | 5 |
 | Stock maths | pandas, NumPy, SciPy, TA-Lib | RSI, MACD, ranges and returns | 2 |
-| Stock testing | A small backtest engine built on pandas, PyPortfolioOpt | Backtests, and comparing how money is spread | 4 |
+| Stock testing | backtesting.py or backtrader, chosen in phase 4, and PyPortfolioOpt | Backtests, and comparing how money is spread | 4 |
 | Statements | pdfplumber, openpyxl, CSV | Read bank, card and UPI files | 3 |
-| Alerts | Email first, then in-app and Web Push | Daily summary and urgent alerts | 2, 7 |
+| Alerts | Email to the owner, then in-app alerts | Daily summary and urgent alerts | 2, 7 |
 | AI quality | OpenTelemetry traces and promptfoo, then self-hosted Langfuse | Trace every AI call, repeat fixed checks on every change | 5, Langfuse when a machine has the memory |
 | System health | Structured logs, OpenTelemetry, Prometheus, Grafana | See slow, late or failed work | 1 logs, 4 traces, 7 dashboards |
 | Tests | pytest, Playwright, axe, k6 | Rules, real screens, accessibility, load | 1, 5, 7 |
 | Packages | pip inside `venv/`, npm for the app | Exact pinned versions, so every install is the same | 1, 5 |
-| Build checks | Git with pre-commit hooks | Tests, evals and security checks on every commit, run on the laptop | 1 |
+| Build checks | Git with pre-commit hooks, then GitHub Actions | The same tests, evals and security checks before each commit and after each push | 1 |
 | Packaging | Docker Engine and Compose inside WSL | Same API, worker and Redis setup everywhere | 4 |
 | Hosting | The laptop | Jobs catch up when it wakes. Nothing runs while it is off | 1 |
 
@@ -114,6 +114,7 @@ Switching the last five on today would use memory and give one user nothing. The
 
 | Item | Free limit found on 14 December 2026 | When it runs out |
 |---|---|---|
+| [GitHub Actions](https://docs.github.com/en/billing/concepts/product-billing/github-actions) | Free on public repositories. Private runs stop at the included quota when no card is on file | Checks on the laptop |
 | [GitHub push protection](https://github.blog/changelog/2025-03-04-introducing-github-secret-protection-and-github-code-security/) | Free on public repositories, paid on private ones | gitleaks on the laptop |
 | SafeLine WAF | Personal edition is free, the server under it may not be | Use the site host's own protection |
 | AI models | Open-weight models on the laptop, chosen in [D-031](../architecture/DECISIONS.md) | Rule-based fallback |
@@ -127,12 +128,12 @@ Plan, build, challenge, run, verify, then ship. The builder never grades its own
 | Step | Tools |
 |---|---|
 | Plan | grill-me for open questions, find-skills for missing abilities |
-| Design | Figma, frontend-design |
+| Design | The local wireframe, frontend-design |
 | Build | Ponytail, project `venv/`, separate branches |
-| Challenge | Independent reviewer, code-review-graph, [Alibaba Open Code Review](https://github.com/alibaba/open-code-review) |
+| Challenge | Independent reviewer, code-review-graph, and [Alibaba Open Code Review](https://github.com/alibaba/open-code-review) once it runs with a free local model |
 | Run and verify | pytest, Playwright, agent-browser on our own app, k6, OWASP ZAP |
 
-Decisions on all 40 researched repositories are in [tooling](TOOLING.md#supplied-repository-decisions).
+The license and cost check for every tool, including all 40 researched repositories, is in the [tool audit](TOOLING.md#supplied-repository-decisions).
 
 ## Launch checklists
 

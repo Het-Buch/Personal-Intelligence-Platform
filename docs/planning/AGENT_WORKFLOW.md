@@ -9,11 +9,28 @@ Choose the builder by task, available tools, and verifiable evidence. A model ca
 | Work | Initial assignment | Evidence |
 |---|---|---|
 | Requirements, architecture and sequencing | The controller keeps requirements, decisions, interfaces and the task register aligned. An independent reviewer challenges open choices and missing user journeys. | Affected requirement IDs, constraints, alternatives and acceptance cases. |
-| Figma and product design | The designer builds the first Entertainment prototype once Figma canvas tools and edit access are verified. An independent reviewer checks the delivered screens and prototype behaviour. | Editable Figma link, prototype interactions, screenshots, and checked journeys using sample data. |
+| Product design | The designer works from the local wireframe. An independent reviewer checks the screens and prototype behaviour. | Local design artifact, prototype interactions, screenshots where applicable, and checked journeys using sample data. |
 | Application and data workflows | The implementation builder runs the first approved local slice. An independent reviewer examines the change and follows the verification plan. Apply the same ownership, privacy, financial, and media rules to all modules. | Exact commit, local test commands, observed application state and independent findings. |
 | Integrations and release | Assign a builder and reviewer with access to the actual environment. The controller reconciles findings and verifies the release evidence. | Provider checks, cost and scope, executed tests, rollback evidence where applicable, and owner's release decision. |
 
-Use the separate implementation and design branches and worktrees. The controller assigns nonoverlapping files or outcomes and identifies who integrates changes after owner authorisation. Keep repository content and Git metadata free of tool credits. Both roles start from [AGENTS.md](../../AGENTS.md) and use the same product documentation. The current work is design-only until the owner authorises application implementation.
+Use the separate implementation and design branches and worktrees. The controller assigns nonoverlapping files or outcomes and identifies who integrates changes after owner authorisation. Keep assistant authorship credits out of repository content and Git metadata. Both roles start from [AGENTS.md](../../AGENTS.md) and use the same product documentation. The current work is design-only until the owner authorises application implementation.
+
+## Shared decisions across worktrees
+
+Before changing a shared requirement, compare the current decision register and relevant requirements in both worktrees, including uncommitted changes. Use the owner's confirmed requirements as the authority. Record open technical choices as proposals and keep verified facts separate from untested plans. Check decision IDs in both worktrees before allocating a new one.
+
+Assign one owner to update each shared contract. Independent review can challenge it and supply evidence. Reconcile conflicting drafts in one handoff before they drive dependent implementation. Record the accepted decision and update its affected requirements, design and tests together. The owner authorises integration between branches.
+
+### Reconciliation at the current handoff
+
+Both worktrees started from commit `3641a24`. The merge on 15 December 2026 settled the first three topics. The last stays open.
+
+| Topic | Shared position or issue to reconcile |
+|---|---|
+| Cost and licensing | The accepted requirement is open-source project tools and zero recurring service charges, with the full production scope and the free exceptions in [D-042](../architecture/DECISIONS.md). Verify any model and dependency before adoption. |
+| Design, hosting and CI | Settled at the merge. Figma and Railway are out. GitHub Actions is an allowed exception for tests and security checks under D-042, with the same checks on the laptop. The selected tool and runtime options still need evidence. |
+| Equity scope and limits | The owner confirmed Indian equities only and a ₹3,000 buy cap per stock. Both worktrees record this rule. Follow D-034 and D-035 for stocks and D-040 for IPO sizing. |
+| Stack detail | The [full system stack](../technical/SYSTEM_STACK.md) names frameworks and phases and stays Proposed in D-041. Every tool in it passes the [tool audit](../technical/TOOLING.md#supplied-repository-decisions). Review the choices against requirements, hardware and executed checks before accepting them. |
 
 ## One graph and independent reviews
 
@@ -27,6 +44,6 @@ The index contains shared code structure. Store review judgments in the review r
 
 ## Entertainment handoff
 
-Use [the reviewed wireframe](../design/ENTERTAINMENT_WIREFRAME.md) and [interaction design](../design/DESIGN.md#entertainment-collection) to create an editable, clickable Figma Design prototype with clearly labelled sample titles. Cover folder and pasted imports, match corrections, newly detected names, optional marks, post-watch ratings, saved picks, and the next recommendation. Show taste-first candidates and direct Moctale links. Keep records owner confirmation above 80%. Show optional runtime and wallpaper states. The internal learning reference stays out of prototype navigation. Return the Figma file and entry frame links and the paths actually exercised. Keep this deliverable at the design stage.
+Use [the reviewed wireframe](../design/ENTERTAINMENT_WIREFRAME.md) and [interaction design](../design/DESIGN.md#entertainment-collection) for a local click-through with clearly labelled sample titles. Cover folder and pasted imports, match corrections, newly detected names, optional marks, post-watch ratings, saved picks, and the next recommendation. Show taste-first candidates and direct Moctale links. Keep records owner confirmation above 80%. Show optional runtime and wallpaper states. The internal learning reference stays out of prototype navigation. Record the entry screen, local artifact and paths actually exercised. Keep this deliverable at the design stage.
 
-Canvas editing is pending verification. Use a connected design client with verified file edit access within the project budget. [Figma connection guide](https://github.com/figma/mcp-server-guide).
+Use the local Markdown prototype as the working artifact. An editable design tool may be evaluated when its open edition runs on existing hardware without a paid dependency.

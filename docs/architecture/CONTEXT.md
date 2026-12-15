@@ -1,6 +1,6 @@
 # Project context and handoff
 
-The owner wants a production-grade private personal intelligence platform with evidence-based decisions and a **₹0/month recurring service budget**. The first runtime is designed for their Windows laptop. During design, use synthetic or owner-approved local data. The personal portfolio website is a separate later public phase.
+The owner wants a production-grade private personal intelligence platform with evidence-based decisions and a **₹0/month recurring service budget** and an open-source-only project stack. The first runtime is designed for their Windows laptop. During design, use synthetic or owner-approved local data. The personal portfolio website is a separate later public phase.
 
 ## Sources of truth
 

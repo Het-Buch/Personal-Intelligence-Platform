@@ -42,7 +42,7 @@ When the laptop sleeps or shuts down, the runner stops. On startup, it finds mis
 ### Equity entry, holding and exit
 
 1. A watchlist setup shows an entry price range, the conditions that must still hold, and when the setup expires. The setup is eligible from the first full trading session after publication. If it expires before an entry or no setup qualifies, return **Wait** with the reason.
-2. A price touching the range during an eligible session is a signal to review. The owner records the actual fill through manual entry or import. Count the session after the recorded fill as holding day 1 using the exchange calendar. The fill date and price drive position-specific calculations.
+2. A price touching the range during an eligible session is a signal to review. The owner records the actual fill through manual entry or import. Count the session after the recorded fill as holding day 1 using the exchange calendar. The fill date and price drive position-specific calculations. For a buy or add, apply the ₹3,000 per-stock cap to the cost already invested and pending buys. Show whole shares sized at the top of the entry range. Use available cash and estimated charges when checking affordability.
 3. Review open positions after each valid market close. A target range, adverse price level, or changed thesis can prompt an earlier exit recommendation. At the end of the estimated window, reassess and show **Hold**, **Reduce**, or **Exit** with the reason. A predefined time-based exit can trigger an exit recommendation. The owner decides and executes every trade. For longer-term positions, show a dated review and thesis conditions.
 4. Display the data session and freshness with each decision. Use daily high and low for price-based exit checks starting with the first full trading session after the fill. The fill-session bar cannot establish a post-fill threshold hit. A completed eligible daily bar can show that a level was reached. When both thresholds were inside one bar, flag the event order as unknown. Gaps and ambiguous bars cannot establish an execution price, sequence, or fill.
 
@@ -67,7 +67,7 @@ flowchart TD
 The [expense rules](../product/PRD.md#proposed-expense-rules) and [contract](../technical/TECHNICAL_REQUIREMENTS.md#proposed-expense-contract) define each step.
 
 1. Expense analysis publishes a versioned safe to invest figure with its as-of date, expiry, status, and the obligations and reserve already subtracted.
-2. Investments checks the expiry and subtracts IPO blocks, pending buys and buys completed after the as-of date whose amounts are not already included. Each reservation carries a unique reference, owner and expiry.
+2. Investments checks the expiry and subtracts IPO blocks, pending buys and buys completed after the as-of date whose amounts are not already included. Count each commitment once when a pending buy becomes a completed buy. Each reservation carries a unique reference, owner and expiry.
 3. A corrected statement, closed reservation or newly blocked amount invalidates dependent allocations. Recompute against the latest state before recommending a quantity.
 4. Investments receives the authorised summary fields. Raw bank data and statement storage stay with Expenses.
 
@@ -109,4 +109,4 @@ A proposal records its actor, target, inputs, effect, scope and expiry. An appro
 
 ## External outage, quota or missing input
 
-Use the last verified snapshot as history with its timestamp. Disable outputs whose freshness conditions fail. Preserve locally confirmed records. If a free quota is reached, surface the state and queue permitted work for a later run or manual import. The workflow cannot choose a paid fallback autonomously.
+Use the last verified snapshot as history with its timestamp. Disable outputs whose freshness conditions fail. Preserve locally confirmed records. Surface unavailable source access or quota limits. Resume permitted work later or use a manual import.
