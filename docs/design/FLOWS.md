@@ -48,8 +48,26 @@ When the laptop sleeps or shuts down, the runner stops. On startup, it finds mis
 
 ## Expenses to investable cash
 
-1. Expense analysis computes a versioned cash summary with as-of time, validity, currency, estimated available cash, and relevant obligations and reserves.
-2. Investments checks the validity window and subtracts only its verified pending commitments whose amounts are not already included. Each reservation carries a unique reference, owner and expiry.
+```mermaid
+flowchart TD
+    Import[Import the month's statements]
+    Balance{Opening and closing balance agree?}
+    Fix[Show the rows to fix]
+    Sort[Remove duplicates and sort spending]
+    Savings[Show recurring payments and savings]
+    Cash[Work out safe to invest]
+    Stocks[Stock rules subtract later buys and IPO blocks]
+    Import --> Balance
+    Balance -->|No| Fix --> Balance
+    Balance -->|Yes| Sort
+    Sort --> Savings
+    Sort --> Cash --> Stocks
+```
+
+The [expense rules](../product/PRD.md#proposed-expense-rules) and [contract](../technical/TECHNICAL_REQUIREMENTS.md#proposed-expense-contract) define each step.
+
+1. Expense analysis publishes a versioned safe to invest figure with its as-of date, expiry, status, and the obligations and reserve already subtracted.
+2. Investments checks the expiry and subtracts IPO blocks, pending buys and buys completed after the as-of date whose amounts are not already included. Each reservation carries a unique reference, owner and expiry.
 3. A corrected statement, closed reservation or newly blocked amount invalidates dependent allocations. Recompute against the latest state before recommending a quantity.
 4. Investments receives the authorised summary fields. Raw bank data and statement storage stay with Expenses.
 
@@ -64,36 +82,26 @@ When the laptop sleeps or shuts down, the runner stops. On startup, it finds mis
 
 ```mermaid
 flowchart TD
-    Discover[Discover and match title]
-    Resolve[Verify direct Moctale page and Meter]
-    Gate{Verified Perfection plus Go For It above 80?}
-    Hold[Keep awaiting verification or record ineligible]
-    Taste[Check taste and known viewing history]
-    Result{Suitable and new to owner?}
-    Skip[Record reason]
-    Evidence[Verify release year, version runtime and wallpaper]
-    Ready{Card evidence complete?}
-    Offer[Show shortlist with source links]
-    Save[Save finalised pick to private watchlist]
-    Pass[Record scoped pass outcome]
+    Discover[Discover titles and attach a Moctale link]
+    Taste[Rank for taste and viewing history]
+    Show[Show shortlist with Score not checked]
+    Open[Open Moctale to check the combined score]
+    Keep[Keep and confirm above 80 percent]
+    Save[Save to private watchlist]
+    Discard[Discard with an optional reason]
     Review[Accept voluntary post-watch feedback]
-    Learn[Update future ranking]
-    Discover --> Resolve --> Gate
-    Gate -->|Pass| Taste --> Result
-    Gate -->|Unknown or fail| Hold
-    Result -->|No| Skip
-    Result -->|Yes| Evidence --> Ready
-    Ready -->|No| Hold
-    Ready -->|Yes| Offer
-    Offer -->|Finalise| Save --> Review --> Learn
+    Learn[Update internal ranking]
+    Discover --> Taste --> Show
+    Show --> Open --> Keep --> Save --> Review --> Learn
+    Show --> Discard --> Learn
     Save --> Learn
-    Offer -->|Pass on one title| Pass --> Learn
-    Save -->|Other shown titles| Pass
 ```
 
-An explicitly watched title is excluded unless the owner requests rewatch suggestions. A confirmed collection import provides an interest signal and records local availability when detected. Ambiguous title or version matches go to verification. If too few movie cards qualify, show the smaller shortlist and identify the missing evidence. Finalising a title saves it once and leaves it pending until the owner confirms they watched it. Keep it and its review in history after viewing. Save to external destinations only within the owner's existing authorisation. Similar identity checks apply to music before writing to any authorised discovery playlist.
+Exclude titles marked watched unless the owner requests rewatch suggestions. Every card carries a Moctale link. Use the matched title page once it is confirmed and a **Find on Moctale** search until then. Missing official runtime or authentic wallpaper leaves a card visible. The [movie evidence rules](../technical/TECHNICAL_REQUIREMENTS.md#movie-recommendation-evidence) define discovery and optional metadata.
 
-An explicit pass applies to that title only. Finalising the shortlist atomically saves the pick, records its selection, and records pass outcomes for the other shown titles. A prior explicit pass on an alternative counts once. If the owner changes their mind and selects a title they passed on, the selection supersedes the pass. Skip explanations and post-watch reviews are optional. There are no follow-up questions on ordinary passes and no recurring review prompts. If the owner volunteers feedback, keep what they actually said and apply the learning rules in [product memory](../technical/MEMORY.md#movie-preferences).
+**Keep** confirms the owner checked that **Perfection + Go For It exceeds 80%**. If the score is 80% or lower, absent or contradictory, the owner leaves the title unchecked or discards it. Keep records the owner confirmation and saves the title once, including when retried. It does not read Moctale scores or mark the film watched. External saves remain subject to destination authorisation.
+
+**Discard** records an outcome for that title only, with an optional reason. Leaving other films untouched produces no feedback. The owner can give feedback after watching. The [memory rules](../technical/MEMORY.md#movie-preferences) govern which signals change ranking. The internal learning reference has no user-facing page or endpoint.
 
 ## Approved action
 

@@ -19,7 +19,7 @@ The owner wants a production-grade private personal intelligence platform with e
 
 1. Read [workspace rules](../../AGENTS.md), the relevant requirement IDs, and the latest decisions before making an architectural change.
 2. State the scope, expected result, allowed data, and verification the task needs. Track assumptions and evidence in the task register or the review record.
-3. Keep project memory deliberately curated. Store durable decisions, contracts, and task status here. Keep raw private datasets and credentials out of developer context, fixtures, review logs, and code indexes.
+3. Keep project memory deliberately curated. Store durable decisions, contracts, and task status here. Keep private inputs and exports under the ignored `private-data/` folder and out of developer context, fixtures, review logs and code indexes. Keep credentials in OS-backed secret storage.
 4. Treat the pasted research lists as inputs for evaluation. A named library or service becomes a dependency when its role is established and a decision records the result.
 5. Hand work from builder to independent reviewer, and from reviewer to executed verification. Use the real results to decide whether to ship.
 

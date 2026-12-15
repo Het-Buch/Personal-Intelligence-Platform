@@ -28,22 +28,24 @@ The product needs durable state that is auditable, correctable and scoped to an 
 
 ## Movie preferences
 
-Use the existing owner-scoped records. Record recommendation and shortlist IDs, title, timestamp, relevant decision context, choice and any voluntary explanation. Finalising a title adds it or reuses its existing private watchlist entry. Record watched status separately and link any review to the original recommendation and title. Make choice and review submissions safe to replay. Use at most one effective choice or pass per title and shortlist. Derive ranking from committed outcomes so a retry or a pass followed by finalisation cannot apply the same signal twice.
+Store owner-scoped title and shortlist IDs, outcome, time, optional reason and source. Use at most one current outcome per title and shortlist. Replays cannot duplicate effects. Preserve corrections and rebuild derived ranking when feedback is edited or deleted.
 
-| Signal | How it affects ranking |
+| Signal | Ranking or state effect |
 |---|---|
-| Finalised pick | Positive choice evidence in the context of that shortlist. The title remains pending until watched. |
-| Passed over | An explicit pass applies to that title only. A shown option left unchosen when the shortlist is finalised provides bounded contextual evidence. If no reason is given, record it as unknown. Unseen or unanswered options give no preference signal. |
-| Collection import | A confirmed match provides local availability when detected and a bounded interest signal. Watch status is unknown until the owner supplies it. |
-| Quick mark | Loved, Liked and Didn't like record watched status and a reaction. Not watched records status only. A later correction to Not watched withdraws active post-watch feedback until the owner reconfirms it. |
-| Post-watch review | Store an optional score out of 10 and optional comments. Keep the voluntary good/bad verdict on recommendation fit separate when supplied. Apply the saved feedback to the next recommendation run and update ranking from supported traits such as pacing, tone or length. |
-| Correction | Owner corrections supersede earlier inference. Preserve the corrected ranking across sessions and rebuild derived preference scores when feedback is corrected or deleted. |
+| Keep | Saves the title once with the owner's above-80% confirmation. Treat the choice as positive interest and leave watched status to the owner. |
+| Discard without a reason | Record the action for this title. Treat the reason as unknown and infer no trait from that event alone. |
+| Low score | Record the owner's score-related rejection. Use it to avoid repeating the same candidate without newer evidence. |
+| Already watched | Record watched status without inferring enjoyment. Exclude from fresh recommendations unless rewatches are requested. |
+| Not my type | Use as weak taste evidence. Infer a broader preference only when supported by repeated comparable feedback or an explicit preference. |
+| Not now | Defer the title in this context. Preserve the owner's long-term taste profile. |
+| Collection import | Record ownership or local availability and an interest signal. Leave watch status unknown until supplied. |
+| Post-watch feedback | Use the latest voluntary reaction or score out of 10 and optional notes. Keep recommendation fit separate when supplied. Watch-state and feedback corrections supersede older effects. |
 
-Aggregate repeated patterns across different titles and comparable contexts before inferring a lasting preference. A single pass alone cannot establish why a title was discarded or disqualify a category. Keep inferred reasons labelled as hypotheses with supporting evidence. An explicit "too long tonight" applies to that viewing context. A clear "I dislike slow pacing" can guide future ranking as an explicit preference. Recheck hard evidence before using any learned ranking. Use one current title-level feedback record and reuse it for ranking so a quick reaction and score describe the same viewing preference. A saved feedback change invalidates any cached ranking that depends on it. Runs started after the save use the new revision. Before publishing a concurrent run, compare its feedback revision with the current revision. Refresh outdated results before treating them as current. Keep reviews and preference updates local. Entering a review has no effect on Moctale or another external account.
+The next run reads the new feedback revision. Refresh an in-flight older result before treating it as current. Keep the owner's submitted choices and editable preferences available to them. Keep inferred traits, feature weights and learning summaries in service-only storage. Enforce access at the API and persistence boundaries and omit this derived data from the normal user response, navigation, client bundle and routine logs. No review is posted externally. See the [internal learning reference](MOVIE_LEARNING.md) for representative outcomes.
 
 ## Candidate storage
 
-A PostgreSQL-backed LangGraph checkpointer and store are candidates if the project needs resumable graph workflows and cross-thread preference memory. A simple local reporting job does not require a graph. Explicitly attach the owner and authorised thread ID before loading checkpoint state. [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
+The proposed LangGraph design uses an owner-scoped `thread_id` for each conversation, a PostgreSQL checkpointer for resumable workflow state and a PostgreSQL Store for approved cross-thread preferences. Evaluate it when an actual workflow needs those features. A simple local reporting job does not require a graph. Explicitly attach the owner and authorised thread ID before loading checkpoint state. [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
 
 If tests show structured and text retrieval miss useful results, evaluate a local embedding model with pgvector against a labelled set. Compare retrieval relevance, access filtering, latency, memory use and deletion behaviour. Chroma is a valid local retrieval store. Add it only when a measured retrieval or workload need merits a separate index, new backup and delete paths, and explicit access enforcement. Both options remain subject to the ₹0 recurring budget. [pgvector](https://github.com/pgvector/pgvector) · [Chroma documentation](https://docs.trychroma.com/docs/overview/introduction)
 

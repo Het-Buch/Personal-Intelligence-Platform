@@ -1,13 +1,13 @@
 # Entertainment wireframe
 
-**Design preview with fictional titles.** The links move between sample screens. Your collection and ratings stay wherever you keep them today.
+**Design preview.** Collection entries are fictional. Shortlist titles and Moctale links are real examples. Taste matches and outcomes are illustrative. Each action opens a sample state.
 
 ## Entertainment home
 
 | Collection | Saved picks | Recommendations |
 |---|---|---|
-| Browse your titles | 1 title to watch | Source-linked shortlist |
-| [Open collection](#collection) | [Open saved pick](#pick-saved) | [View recommendation](#recommendation) |
+| Browse your titles | 1 title to watch | Taste-matched shortlist |
+| [Open collection](#collection) | [Open saved pick](#pick-saved) | [View shortlist](#recommendations) |
 
 [Choose movie and show folder](#choose-folder) · [Paste a list](#paste-a-list)
 
@@ -174,30 +174,98 @@ The title is marked Not watched. This status alone does not affect taste ranking
 
 **8/10 saved.** The next recommendation run uses your updated feedback.
 
-[Preview how the next pick uses feedback](#recommendation-after-rating) · [Edit rating](#rate-after-watching) · [Back to collection](#collection)
+[View recommendations after rating](#recommendations-after-rating) · [Edit rating](#rate-after-watching) · [Back to collection](#collection)
 
-## Recommendation
+## Recommendations
 
-**The Quiet Crossing (2023)** · Illustrative card
+Check the Moctale Meter before choosing **Keep**. Keep confirms **Perfection + Go For It is above 80%**.
 
-| Detail | What the live card shows |
+| Movie | Why it fits this sample | Score | Details | Actions |
+|---|---|---|---|---|
+| '96 (2018) | Quiet, character-led romance | Score not checked | Runtime unavailable | [Moctale](https://www.moctale.in/content/96-2018), [Keep](#pick-saved), [Discard](#discard-quiet-drama) |
+| Searching (2018) | A tightly paced mystery told through screens | Score not checked | Wallpaper unavailable | [Moctale](https://www.moctale.in/content/searching-2018), [Keep](#searching-saved), [Discard](#discard-searching) |
+| The Lost Bus (2025) | A grounded survival thriller | Score not checked | Runtime and wallpaper unavailable | [Moctale](https://www.moctale.in/content/the-lost-bus-2025), [Keep](#the-lost-bus-saved), [Discard](#discard-lost-bus) |
+
+[Back to Entertainment](#entertainment-home)
+
+## Discard Quiet Drama
+
+**'96 (2018)**. Choose an optional reason.
+
+[Low score](#discard-quiet-drama-saved) · [Already watched](#discard-quiet-drama-saved) · [Not my type](#discard-quiet-drama-saved) · [Not now](#discard-quiet-drama-saved)
+
+[Discard without a reason](#discard-quiet-drama-saved) · [Cancel](#recommendations)
+
+## Discard Quiet Drama saved
+
+**'96 (2018)** was discarded. Your remaining picks are available below.
+
+| Remaining movie | Actions |
 |---|---|
-| Official runtime | 1h 42m · theatrical cut · official source link |
-| Moctale | Sample combined score of 85% · direct link to the matched title |
-| Wallpaper | Space for a verified original with a source link |
-| Why it fits | A character-driven drama that fits the sample watchlist. |
+| Searching (2018) | [Keep](#searching-saved), [Discard](#discard-searching) |
+| The Lost Bus (2025) | [Keep](#the-lost-bus-saved), [Discard](#discard-lost-bus) |
 
-[Save this pick](#pick-saved) · [Back to Entertainment](#entertainment-home)
+[Back to Entertainment](#entertainment-home)
+
+## Discard Searching
+
+**Searching (2018)**. Choose an optional reason.
+
+[Low score](#discard-searching-saved) · [Already watched](#discard-searching-saved) · [Not my type](#discard-searching-saved) · [Not now](#discard-searching-saved)
+
+[Discard without a reason](#discard-searching-saved) · [Cancel](#recommendations)
+
+## Discard Searching saved
+
+**Searching (2018)** was discarded. Your remaining picks are available below.
+
+| Remaining movie | Actions |
+|---|---|
+| '96 (2018) | [Keep](#pick-saved), [Discard](#discard-quiet-drama) |
+| The Lost Bus (2025) | [Keep](#the-lost-bus-saved), [Discard](#discard-lost-bus) |
+
+[Back to Entertainment](#entertainment-home)
+
+## Discard Lost Bus
+
+**The Lost Bus (2025)**. Choose an optional reason.
+
+[Low score](#discard-lost-bus-saved) · [Already watched](#discard-lost-bus-saved) · [Not my type](#discard-lost-bus-saved) · [Not now](#discard-lost-bus-saved)
+
+[Discard without a reason](#discard-lost-bus-saved) · [Cancel](#recommendations)
+
+## Discard Lost Bus saved
+
+**The Lost Bus (2025)** was discarded. Your remaining picks are available below.
+
+| Remaining movie | Actions |
+|---|---|
+| '96 (2018) | [Keep](#pick-saved), [Discard](#discard-quiet-drama) |
+| Searching (2018) | [Keep](#searching-saved), [Discard](#discard-searching) |
+
+[Back to Entertainment](#entertainment-home)
 
 ## Pick saved
 
-**The Quiet Crossing (2023)** is on your saved list. Its watch status is **Not watched**.
+**'96 (2018)** is on your saved list. **You confirmed the Moctale score is above 80%.** Watch status is **Not watched**.
 
-[Rate this pick after watching](#rate-saved-pick) · [Back to Entertainment](#entertainment-home)
+[Rate this pick after watching](#rate-saved-pick) · [Back to shortlist](#recommendations)
+
+## Searching saved
+
+**Searching (2018)** is on your saved list. **You confirmed the Moctale score is above 80%.** Watch status is **Not watched**.
+
+[Back to shortlist](#recommendations)
+
+## The Lost Bus saved
+
+**The Lost Bus (2025)** is on your saved list. **You confirmed the Moctale score is above 80%.** Watch status is **Not watched**.
+
+[Back to shortlist](#recommendations)
 
 ## Rate saved pick
 
-**The Quiet Crossing (2023)**
+**'96 (2018)**
 
 | Field | Example entry |
 |---|---|
@@ -210,16 +278,14 @@ The title is marked Not watched. This status alone does not affect taste ranking
 
 ## Saved pick review
 
-**The Quiet Crossing (2023)** · Watched · **7/10**
+**'96 (2018)** · Watched · **7/10**
 
 Your review and recommendation fit are saved in the title history.
 
 [Back to Entertainment](#entertainment-home)
 
-## Recommendation after rating
+## Recommendations after rating
 
-**The Quiet Crossing (2023)** · Illustrative recommendation after the rating.
+**'96 (2018)** moves to the top of this sample shortlist after the rating for Paper Skies. The sample prioritises its quieter pacing.
 
-**Why it fits** · A restrained drama with the quieter pacing you liked in Paper Skies.
-
-[See source details](#recommendation) · [Back to Entertainment](#entertainment-home)
+[Review the taste-matched shortlist](#recommendations) · [Back to Entertainment](#entertainment-home)
