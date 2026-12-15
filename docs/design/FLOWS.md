@@ -42,14 +42,14 @@ When the laptop sleeps or shuts down, the runner stops. On startup, it finds mis
 ### Equity entry, holding and exit
 
 1. A watchlist setup shows an entry price range, the conditions that must still hold, and when the setup expires. The setup is eligible from the first full trading session after publication. If it expires before an entry or no setup qualifies, return **Wait** with the reason.
-2. A price touching the range during an eligible session is a signal to review. The owner records the actual fill through manual entry or import. Count the session after the recorded fill as holding day 1 using the exchange calendar. The fill date and price drive position-specific calculations.
+2. A price touching the range during an eligible session is a signal to review. The owner records the actual fill through manual entry or import. Count the session after the recorded fill as holding day 1 using the exchange calendar. The fill date and price drive position-specific calculations. For a buy or add, apply the ₹3,000 per-stock cap to the cost already invested and pending buys. Show whole shares sized at the top of the entry range. Use available cash and estimated charges when checking affordability.
 3. Review open positions after each valid market close. A target range, adverse price level, or changed thesis can prompt an earlier exit recommendation. At the end of the estimated window, reassess and show **Hold**, **Reduce**, or **Exit** with the reason. A predefined time-based exit can trigger an exit recommendation. The owner decides and executes every trade. For longer-term positions, show a dated review and thesis conditions.
 4. Display the data session and freshness with each decision. Use daily high and low for price-based exit checks starting with the first full trading session after the fill. The fill-session bar cannot establish a post-fill threshold hit. A completed eligible daily bar can show that a level was reached. When both thresholds were inside one bar, flag the event order as unknown. Gaps and ambiguous bars cannot establish an execution price, sequence, or fill.
 
 ## Expenses to investable cash
 
 1. Expense analysis computes a versioned cash summary with as-of time, validity, currency, estimated available cash, and relevant obligations and reserves.
-2. Investments checks the validity window and subtracts only its verified pending commitments whose amounts are not already included. Each reservation carries a unique reference, owner and expiry.
+2. Investments checks the validity window and subtracts verified IPO blocks, pending buys and buys completed after the as-of time when their amounts are absent from the summary. Count each commitment once when a pending buy becomes a completed buy. Each reservation carries a unique reference, owner and expiry.
 3. A corrected statement, closed reservation or newly blocked amount invalidates dependent allocations. Recompute against the latest state before recommending a quantity.
 4. Investments receives the authorised summary fields. Raw bank data and statement storage stay with Expenses.
 
@@ -64,36 +64,26 @@ When the laptop sleeps or shuts down, the runner stops. On startup, it finds mis
 
 ```mermaid
 flowchart TD
-    Discover[Discover and match title]
-    Resolve[Verify direct Moctale page and Meter]
-    Gate{Verified Perfection plus Go For It above 80?}
-    Hold[Keep awaiting verification or record ineligible]
-    Taste[Check taste and known viewing history]
-    Result{Suitable and new to owner?}
-    Skip[Record reason]
-    Evidence[Verify release year, version runtime and wallpaper]
-    Ready{Card evidence complete?}
-    Offer[Show shortlist with source links]
-    Save[Save finalised pick to private watchlist]
-    Pass[Record scoped pass outcome]
+    Discover[Discover titles and verify direct Moctale links]
+    Taste[Rank for taste and viewing history]
+    Show[Show shortlist with Score not checked]
+    Open[Open Moctale to check the combined score]
+    Keep[Keep and confirm above 80 percent]
+    Save[Save to private watchlist]
+    Discard[Discard with an optional reason]
     Review[Accept voluntary post-watch feedback]
-    Learn[Update future ranking]
-    Discover --> Resolve --> Gate
-    Gate -->|Pass| Taste --> Result
-    Gate -->|Unknown or fail| Hold
-    Result -->|No| Skip
-    Result -->|Yes| Evidence --> Ready
-    Ready -->|No| Hold
-    Ready -->|Yes| Offer
-    Offer -->|Finalise| Save --> Review --> Learn
+    Learn[Update internal ranking]
+    Discover --> Taste --> Show
+    Show --> Open --> Keep --> Save --> Review --> Learn
+    Show --> Discard --> Learn
     Save --> Learn
-    Offer -->|Pass on one title| Pass --> Learn
-    Save -->|Other shown titles| Pass
 ```
 
-An explicitly watched title is excluded unless the owner requests rewatch suggestions. A confirmed collection import provides an interest signal and records local availability when detected. Ambiguous title or version matches go to verification. If too few movie cards qualify, show the smaller shortlist and identify the missing evidence. Finalising a title saves it once and leaves it pending until the owner confirms they watched it. Keep it and its review in history after viewing. Save to external destinations only within the owner's existing authorisation. Similar identity checks apply to music before writing to any authorised discovery playlist.
+Exclude titles marked watched unless the owner requests rewatch suggestions. Show only confidently matched titles with direct Moctale pages. Missing official runtime or authentic wallpaper leaves a card visible. The [movie evidence rules](../technical/TECHNICAL_REQUIREMENTS.md#movie-recommendation-evidence) define discovery and optional metadata.
 
-An explicit pass applies to that title only. Finalising the shortlist atomically saves the pick, records its selection, and records pass outcomes for the other shown titles. A prior explicit pass on an alternative counts once. If the owner changes their mind and selects a title they passed on, the selection supersedes the pass. Skip explanations and post-watch reviews are optional. There are no follow-up questions on ordinary passes and no recurring review prompts. If the owner volunteers feedback, keep what they actually said and apply the learning rules in [product memory](../technical/MEMORY.md#movie-preferences).
+**Keep** confirms the owner checked that **Perfection + Go For It exceeds 80%**. If the score is 80% or lower, absent or contradictory, the owner leaves the title unchecked or discards it. Keep records the owner confirmation and saves the title once, including when retried. It does not read Moctale scores or mark the film watched. External saves remain subject to destination authorisation.
+
+**Discard** records an outcome for that title only, with an optional reason. Leaving other films untouched produces no feedback. The owner can give feedback after watching. The [memory rules](../technical/MEMORY.md#movie-preferences) govern which signals change ranking. The internal learning reference has no user-facing page or endpoint.
 
 ## Approved action
 
@@ -101,4 +91,4 @@ A proposal records its actor, target, inputs, effect, scope and expiry. An appro
 
 ## External outage, quota or missing input
 
-Use the last verified snapshot as history with its timestamp. Disable outputs whose freshness conditions fail. Preserve locally confirmed records. If a free quota is reached, surface the state and queue permitted work for a later run or manual import. The workflow cannot choose a paid fallback autonomously.
+Use the last verified snapshot as history with its timestamp. Disable outputs whose freshness conditions fail. Preserve locally confirmed records. Surface unavailable source access or quota limits. Resume permitted work later or use a manual import.

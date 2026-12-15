@@ -6,7 +6,7 @@
 
 ## 1. What exists?
 
-The current repository is a design workspace. The proposed runtime is a local-first modular application with independent job execution and a PostgreSQL system of record. A private browser/PWA client is planned. A limited optional free remote service may process permitted non-sensitive inputs. The owner's portfolio website is a later public application.
+The current repository is a design workspace. The proposed runtime is a local-first modular application with independent job execution and a PostgreSQL system of record. A private browser/PWA client is planned. The runtime uses open components on existing hardware, with local private processing. The owner's portfolio website is a later public application.
 
 ```mermaid
 flowchart LR
@@ -29,14 +29,14 @@ flowchart LR
     Policy --> Adapters
 ```
 
-The first release boundary is the laptop. The laptop’s scheduled work resumes after it wakes or starts. Any later free remote job has a separate availability, input, and quota contract.
+The first release boundary is the laptop. The laptop’s scheduled work resumes after it wakes or starts. Any later separate execution would need owner-controlled hardware, open components, and a verified data boundary.
 
 ## 2. Who owns what?
 
 | Component | Owns |
 |---|---|
 | Identity and access | Accounts, sessions, owner and workspace membership, permission context, provisioning and session revocation |
-| Portfolio and market data | Instrument identity, prices and timestamps, holdings, lots, cash, events and investment decision rules |
+| Portfolio and market data | Indian instrument identity, prices and timestamps, holdings, lots, INR cash, events and the per-stock buy cap |
 | IPO | Issue lifecycle, eligibility and scoring. Any reservation uses the finance boundary rather than directly modifying an expense record. |
 | Expenses | Local raw imports, reconciliation, categories, reserves, and dated cash summaries |
 | Entertainment | Title matching and watch or listening history, evidence, permissions to modify approved destinations, preference feedback |
@@ -67,7 +67,7 @@ The client calls the API and receives authorised data. Private database credenti
 3. Each mutation is committed once at the business boundary. Re-delivery can create additional attempts, while its externally visible effect is deduplicated or reconciled.
 4. Private inputs reach only the owner and authorised components. Shared summaries carry the minimum necessary fields.
 5. Historical decisions stay auditable. Conversation state, job state, domain truth, and user approval have distinct lifecycles.
-6. The first workflow has a local, zero-recurring-cost path. Unsupported or stale inputs produce an observable degraded state.
+6. The first workflow uses openly licensed software and has a local, zero-recurring-cost path. Unsupported or stale inputs produce an observable degraded state.
 7. Architectural changes are recorded and reviewed before they become dependencies.
 
 ## 6. When should an agent stop?
