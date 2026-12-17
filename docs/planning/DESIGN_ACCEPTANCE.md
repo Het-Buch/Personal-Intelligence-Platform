@@ -4,7 +4,7 @@
 
 ## Readiness on 16 December 2026
 
-**Phase 0 remains open for owner approval.** The independent review of `docs-v0.1.0-draft.3` closed all design findings. T-010 is Complete and T-002 remains Draft. The first milestone uses synthetic inputs. Before Phase 1, resolve finding 16, which concerns the installed PostgreSQL service listening on all interfaces. Runtime evidence is tracked separately. [One-page owner summary](OWNER_SUMMARY.md)
+**Phase 0 remains open for owner approval.** The independent review of `docs-v0.1.0-draft.3` closed all design findings. The reviewer verified the PostgreSQL configuration after restart on 17 December 2026 and closed finding 16. T-010 is Complete and T-002 remains Draft. The first milestone uses synthetic inputs. [One-page owner summary](OWNER_SUMMARY.md)
 
 | Area | Design status | Evidence still needed |
 |---|---|---|
@@ -17,7 +17,9 @@
 
 ### Independent review record
 
-**Draft 3 passed the independent recheck on 16 December 2026.** The reviewer closed findings 1–15 and 17. The tracked diff fingerprint was `041014774e5ef980` before recording this outcome. The reviewer reported 23 passes on the original isolated PostgreSQL fixture and 22 on the revised fixture. These are database pattern checks. Application migrations, production settings and the full recovery protocol need separate verification. Finding 16 remains an owner-managed PostgreSQL listener setting before Phase 1. Actual reachability from other machines was unverified.
+**Draft 3 passed the independent recheck on 16 December 2026.** The reviewer closed findings 1–15 and 17. The tracked diff fingerprint was `041014774e5ef980` before recording this outcome. The reviewer reported 23 passes on the original isolated PostgreSQL fixture and 22 on the revised fixture. These are database pattern checks. Application migrations, production settings and the full recovery protocol need separate verification.
+
+**Finding 16 closed on 17 December 2026.** After restarting the installed PostgreSQL service, the reviewer verified that it listens only on `127.0.0.1`, that `listen_addresses = '127.0.0.1'` is active and that `pg_hba.conf` permits only local and loopback connections.
 
 **Draft 3 documentation checks, 16 December 2026.** Local validation matched all 22 requirement IDs and all 12 finding numbers. The catalogue contains 118 logical table names. The column dictionary covers all 26 Phase 1 and 30 Phase 2 tables. Checks also covered heading targets, table shapes, provider status labels, duplicate routes, the six additional journeys and the open task states. The 18 worked cases and 960 sizing comparisons were repeated against synthetic arithmetic. These checks do not run the application, migrations, provider integrations, browser or database harness. The prior test output fingerprint matched the review record. Independent verification of this candidate is still required.
 
