@@ -1,6 +1,6 @@
 # Versioning and change control
 
-**Documentation baseline · 0.1.0-draft.1 · 14 December 2026**
+**Documentation baseline · 0.1.0-draft.3 · 16 December 2026**
 
 Use Git for local change history. Keep branches and commits scoped to changes that can be reviewed and verified. A commit records work. Release approval is a separate decision with evidence. A remote repository and any publication follow owner approval.
 
@@ -27,3 +27,5 @@ For each release, capture the version, exact Git commit, scope, requirement IDs,
 | Version | Date | Scope |
 |---|---|---|
 | 0.1.0-draft.1 | 14 December 2026 | Initial design documents, cost baseline, workflow and memory specifications, tool inventory, task register, testing and versioning policy. |
+| 0.1.0-draft.2 | 16 December 2026 | Full architecture, logical data and API contracts, security and recovery design, pilot dataset, evaluation gates and independent design findings. Local candidate only. Owner acceptance, application verification and release remain pending. |
+| 0.1.0-draft.3 | 16 December 2026 | Twelve review findings addressed in a working draft. Phase contracts, data dictionary, provider status, threats, evaluation and owner summary await independent recheck. No release or owner acceptance. |

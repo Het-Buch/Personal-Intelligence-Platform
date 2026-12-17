@@ -10,11 +10,11 @@ The private workspace presents short, evidence-backed decisions alongside each m
 
 | View | What the owner needs to see or do |
 |---|---|
-| Home | Latest signed-in workspace, relevant alerts, status of scheduled work, and dated decision cards. Every card opens its source evidence and associated history. |
-| Investments | Holdings, cash, watchlists, segments, valuation time, INR, charges, dividends, and exposure. A decision card shows what changed, the proposed action, entry range, expiry, eligible quantity, holding window, review or exit conditions, alternatives, and dated evidence. Use readable price ranges on cards and show MACD, RSI, and other supporting measurements in the evidence details. |
+| Home | Latest signed-in workspace, relevant alerts, status of scheduled work, and dated decision cards. Every card opens its source evidence and associated history. Global search groups authorised results by domain and date. A revoked result disappears from counts, suggestions and history. |
+| Investments | Holdings, cash, watchlists, segments, valuation time, INR, charges, dividends, and exposure. A decision card shows what changed, the proposed action, entry range, expiry, eligible quantity, holding window, review or exit conditions, alternatives, and dated evidence. Use readable price ranges on cards and show MACD, RSI, and other supporting measurements in the evidence details. Show the joint plan total with remaining cash and exposure changes. Mark alternatives as replacements and indices as reference only. Provide watchlist search, removal and undo without altering holdings. |
 | IPOs | Upcoming/open/listed issues, dates, official terms, allotment assumptions, subscription evidence, amount blocked, risks and decision. |
-| Expenses | Import preview, reconciliation queue, monthly totals, actionable savings, recurring items, obligations, reserves and the current cash summary. |
-| Entertainment | Movie cards show the reason for the pick, Score not checked, a Moctale link on every card, and Keep and Discard controls. Include a verified release year. Add official version runtime and original high-resolution wallpaper when available. Add downloaded movies and shows, correct proposed matches, save finalised picks and add optional marks or post-watch ratings. The area also covers cinema comparisons and music discovery. |
+| Expenses | Import preview, reconciliation queue, monthly totals, actionable savings, recurring items, obligations, reserves and the current cash summary. Allow manual cash, payee-wide preview and undo, reserve and next-income edits, and savings feedback with realised outcomes. |
+| Entertainment | Movie cards show the reason for the pick, Score not checked, a Moctale link on every card, and Keep and Discard controls. Include a verified release year. Add official version runtime and original high-resolution wallpaper when available. Add downloaded movies and shows, correct proposed matches, save finalised picks and add optional marks or post-watch ratings. The area also covers cinema comparisons and music discovery. Correct or reverse a choice without erasing independent watch history. |
 | Shopping, technology and career | Ranked findings with evidence, filters, saved items, status, and actions that match domain permissions. |
 | Decisions and jobs | History of recommendations, scheduled or missed tasks, retries, failures, approvals, and observed outcomes. Surface when an output is stale, awaiting evidence or awaiting approval. |
 | Settings | Local-data scope, permissions, notification priorities, optional quiet hours, preference correction, exports and deletion request, model/provider settings and emergency stop. |
@@ -27,7 +27,18 @@ The private workspace presents short, evidence-backed decisions alongside each m
 - **Approval.** Identify the exact action, integration, target, scope, effect, and expiry. Changes to the action require a fresh decision. Distinguish an approval waiting for execution from a completed action.
 - **Accessibility.** Plan keyboard order, visible focus, screen-reader labels, text for relevant images, contrast, small-screen layouts, and error messages associated with inputs. Use ordinary tables or text summaries as alternatives to charts.
 - **Charts.** Start with portfolio trend, holdings concentration, allocation, expense trends, and decision outcomes. Label amounts in ₹, time range, source time and units. Provide underlying numbers. Advanced charts should answer an explicit question.
-- **Offline.** Indicate the last successful job and any missed run. Resolve overdue local work when the laptop returns. Optional remote data remains subject to source terms and quota limits.
+- **Offline.** Indicate the last successful job and missed runs. Catch up eligible work when the laptop returns. Permitted files can be imported locally. Jobs pause while the laptop is off.
+
+## Follow-on module journeys
+
+| View | Critical interaction |
+|---|---|
+| Cinema | Track upcoming releases. Choose a date, area and format. Compare verified showtimes and known cost components. Record title and venue feedback separately. |
+| Music | Review discovery fit and listening history using favourites, replays and explicit dislikes as distinct signals. Connect an exact playlist with a revocable grant. See confirmed additions and pending reconciliation. |
+| Shopping | Choose a variant and budget. Compare sellers, landed-cost completeness, dated terms and retirement of expired quotes. Show recurring complaints, suspicious review patterns and after-sales evidence. Save, dismiss, wait or choose no purchase. Ask separately about actual cost and satisfaction after use. |
+| Technology | Filter findings by relevance and provenance. Save a candidate or turn it into a proposal for the development workflow. |
+| Career | Check eligibility and deadline, compare a selected profile revision, review the CV draft and preparation tasks, then record or approve an exact application action. Record interest in the role separately from recruiter outcomes. Keep unknown rejection reasons unknown. |
+| Approvals and privacy | Compare exact target, scope and expiry, review lost-response cases, and see the effect of revocation, automation stop, export or deletion requests. |
 
 ## Expenses
 

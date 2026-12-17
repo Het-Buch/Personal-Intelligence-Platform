@@ -6,7 +6,7 @@ See the [project skill inventory](../../.agents/skills/README.md) and [developme
 
 ## Tool usage plan
 
-Use the approved local stack in [technical requirements](TECHNICAL_REQUIREMENTS.md). For review, keep one local Code Review Graph and two independent review records. Evaluate Alibaba OpenCodeReview only with a qualifying local backend. Use local release scripts, a recorded approval and cooldown, secret detection and executed checks. GitHub Actions runs the same tests and security checks after each push. Candidate security tools are MobSF, ZAP and SafeLine Community for their respective deployment surfaces.
+Use the proposed local stack in [technical requirements](TECHNICAL_REQUIREMENTS.md). For review, keep one local Code Review Graph and two independent review records. Evaluate Alibaba OpenCodeReview only with a qualifying local backend. Use local release scripts, a recorded approval and cooldown, secret detection and executed checks. Once configured within the free allowance, GitHub Actions must run the same tests and security checks after each push. Candidate security tools are MobSF, ZAP and SafeLine Community for their respective deployment surfaces.
 
 The open-and-free rule covers project software, model choices and execution services. The existing Windows machine, the owner's separate assistant sessions and the owner-managed Git remote are workspace context. With GitHub Actions for tests and security checks and the owner's email account for alerts, they are the free exceptions in [D-042](../architecture/DECISIONS.md). None of them becomes an app dependency. Public evidence links and manual data imports remain subject to separate access and data-use terms.
 
@@ -14,7 +14,7 @@ The open-and-free rule covers project software, model choices and execution serv
 
 **Audit scope, 15 December 2026.** The 40 supplied names plus 29 other named tools from the stack discussion yield 69 entries. The merge added rows 70 to 104 for app tools from the full system stack, for 104 entries. Related features and variants are grouped, such as GitHub hosting and release services, Anthropic frontend-design under its skill collection, and grill-me under Matt Pocock's skills. Engineering capabilities and launch checklists are outside this software tally.
 
-**Result.** 78 eligible, 15 with open components only, 1 allowed exception, 6 excluded, and 4 unverified. The original 40 contribute 22 eligible, 12 open component only, 2 excluded, and 4 unverified.
+**Historical result for rows 1–104.** 78 eligible, 15 with open components only, 1 allowed exception, 6 excluded, and 4 unverified. The original 40 contribute 22 eligible, 12 open component only, 2 excluded, and 4 unverified.
 
 - **Eligible.** The listed source, edition, local component or instruction files have an open license and can be considered without paying for a service. This is a license and cost screen. Pin the actual version, inspect dependencies and prove local execution before adoption.
 - **Open component only.** The repo contains open code, but the supplied workflow depends on a hosted or proprietary component, or an end-to-end zero-cost local path is unverified. Keep it outside the plan as supplied.
@@ -72,7 +72,7 @@ Licenses were checked against upstream repository declarations or published lice
 |---|---|---|---|
 | 41 | MobSF | Eligible. GPL-3.0. [Upstream](https://github.com/MobSF/Mobile-Security-Framework-MobSF) | Local checks for an owned packaged mobile app if one ships. |
 | 42 | OWASP ZAP | Eligible. Apache-2.0. [Upstream](https://github.com/zaproxy/zaproxy) | Local defensive checks of the owned web app. |
-| 43 | SafeLine WAF | Eligible. GPL-3.0 community edition. [Upstream](https://github.com/chaitin/SafeLine) | Self-hosted community edition if an internet-facing deployment needs it. |
+| 43 | SafeLine WAF | Eligible. [Upstream source](https://github.com/chaitin/SafeLine) lists GPL-3.0. | Source screen only. Verify the exact distribution, dependencies, outbound calls and hardware before any public deployment. |
 | 44 | PostgreSQL | Eligible. PostgreSQL License. [Upstream](https://github.com/postgres/postgres/blob/master/COPYRIGHT) | Local source of truth, transactions, indexes and row-level security. |
 | 45 | Kafka | Eligible. Apache-2.0. [Upstream](https://github.com/apache/kafka/blob/trunk/LICENSE) | Local or self-hosted. Bring in only for a demonstrated event-stream need. |
 | 46 | LangGraph | Eligible. MIT for the library. [Upstream](https://github.com/langchain-ai/langgraph) | Local library and verified PostgreSQL persistence packages. Hosted platform excluded. |
@@ -87,7 +87,7 @@ Licenses were checked against upstream repository declarations or published lice
 | 55 | Langfuse | Eligible. MIT self-hosted core. [Upstream](https://langfuse.com/faq/all/self-hosting-langfuse) | Local structured traces first. Optional self-hosted tracing core only. |
 | 56 | GitHub hosting, Actions and push protection | Allowed exception. Closed but free hosted features. [Upstream](https://docs.github.com/en/billing/concepts/product-billing/github-actions) | **Exception under D-042.** Store the code and run tests and security checks in Actions. Actions are free on public repositories. On private ones, runs stop at the included quota when no payment method is on file. Push protection helps while the repository is public. Local checks and gitleaks remain the fallback. |
 | 57 | promptfoo | Eligible. MIT CLI. [Upstream](https://github.com/promptfoo/promptfoo) | Local evals with fixtures or an eligible local model. |
-| 58 | Docker | Eligible. Apache-2.0 engine components. [Upstream](https://github.com/moby/moby/blob/master/LICENSE) | Use the open engine on Linux if containers are needed. Docker Desktop and hosted services excluded. |
+| 58 | Docker Engine | Eligible. Apache-2.0 [Moby engine](https://github.com/moby/moby/blob/master/LICENSE). | Phase 4 Linux engine in WSL. Review the actual distribution and images. Docker Desktop and hosted services excluded. |
 | 59 | Railway | Excluded. Hosted platform. [Upstream](https://docs.railway.com/pricing/free-plan) | Free quota does not satisfy the open-source rule. Use the local runner. |
 | 60 | find-skills | Eligible. MIT. [Upstream](https://github.com/vercel-labs/skills) | Pinned local skill with project-scoped installation and owner approval. |
 | 61 | agent-browser | Eligible. Apache-2.0. [Upstream](https://github.com/vercel-labs/agent-browser/blob/main/LICENSE) | Use a local browser runtime when needed. Hosted options excluded. |
@@ -139,7 +139,27 @@ Rows 70 to 104 are the tools in the [full system stack](SYSTEM_STACK.md) that th
 | 100 | pre-commit | Eligible. MIT. [Upstream](https://github.com/pre-commit/pre-commit) | Runs the checks before each commit. |
 | 101 | Ollama | Eligible. MIT runtime. [Upstream](https://github.com/ollama/ollama) | Local model runtime. Check each model's weight licence separately. |
 | 102 | Node.js and npm | Eligible. MIT and Artistic-2.0. [Upstream](https://github.com/nodejs/node) | App build tools. Update npm before relying on its release cooldown. |
-| 103 | pip | Eligible. MIT. [Upstream](https://github.com/pypa/pip) | Python packages in `venv/`. Update before relying on its release cooldown. |
+| 103 | pip | Eligible. MIT. [Changelog](https://pip.pypa.io/en/stable/news/) | Phase 1 needs pip 26.1 or later in `venv/` for a relative seven-day upload cutoff. |
 | 104 | Web Push | Excluded. Delivery runs through closed browser push services. [Upstream](https://developer.mozilla.org/en-US/docs/Web/API/Push_API) | **Out of build.** Use email to the owner and in-app alerts. |
+
+### Additional foundation dependencies
+
+Rows 105–115 extend the historical inventory. This is the 16 December 2026 licence and age screen. The library research checked Windows and Python 3.13. It does not establish compatibility with the Phase 1 CPython 3.14 target. Verify exact wheel tags, provenance, hashes, bundled libraries, transitive licences and actual operation before installation.
+
+| # | Component and reviewed release | Licence and source | Phase and adoption gate |
+|---|---|---|---|
+| 105 | psycopg and psycopg-binary 3.3.10, 8 Dec 2026 | Eligible. LGPL-3.0-only. [Driver](https://pypi.org/project/psycopg/3.3.10/) · [Binary](https://pypi.org/project/psycopg-binary/3.3.10/) | 1. Check bundled libpq and cryptographic library patches, scoped transactions and pool reuse. |
+| 106 | Uvicorn 0.57.0, 14 Dec 2026 | Eligible. BSD-3-Clause. [Server](https://pypi.org/project/uvicorn/0.57.0/) | 1. Too new until 21 Dec at the upload time. Verify earlier eligible release or wait. Prove loopback binding. |
+| 107 | keyring 25.7.0, 16 Nov 2025 and pywin32-ctypes 0.2.3, 14 Aug 2024 | Eligible. [MIT](https://pypi.org/project/keyring/25.7.0/) and [BSD-3-Clause](https://pypi.org/project/pywin32-ctypes/0.2.3/) | 1. Require Windows Credential Manager backend, deny plaintext fallback. Prove the runner uses the intended Windows identity. |
+| 108 | argon2-cffi 25.1.0, 3 Jun 2025 and argon2-cffi-bindings 26.2.0, 13 Nov 2026 | Eligible. MIT [package](https://pypi.org/project/argon2-cffi/25.1.0/) and [bindings](https://pypi.org/project/argon2-cffi-bindings/26.2.0/) | 1. Check native wheels, bundled code, Argon2id calibration and verification limits. |
+| 109 | PyOTP 2.12.5, 10 Dec 2026 | Eligible. MIT. [Package](https://pypi.org/project/pyotp/2.12.5/) | 1. Too new until 17 Dec at the upload time. Prefer an eligible maintained release. Verify RFC 6238 vectors, expiry and replay. |
+| 110 | Docker Compose | Eligible. Apache-2.0. [Upstream](https://github.com/docker/compose) | 4. Pair with row 58 and reviewed image digests. Verify recovery with services restarted separately. |
+| 111 | WSL | Open component only. MIT [core](https://github.com/microsoft/WSL). Closed Windows drivers rely on the existing Windows exception. | 4. Reported removed. Confirm owner choice and resources before any reinstall. |
+| 112 | Podman | Eligible. Apache-2.0. [Upstream](https://github.com/podman-container-tools/podman) | 4. Alternative Linux container engine. Test with a supported machine backend only if chosen instead of row 58. |
+| 113 | Windows 11 | Allowed exception. Already owned, closed OS under [D-042](../architecture/DECISIONS.md). | 1. Covers the existing OS and built-in facilities only. Recheck disk encryption and account separation. |
+| 114 | Owner email | Allowed exception. Existing free account under [D-042](../architecture/DECISIONS.md). | 2. Redacted outbound owner alerts only. No inbox access or arbitrary recipients. Check authentication, limits and revocation. |
+| 115 | age | Eligible. BSD-3-Clause. [Upstream](https://github.com/FiloSottile/age) | 1. Verify signed distribution or trusted hashes, recipient key custody and offline restore before private use. |
+
+**Phase 1 bootstrap.** The existing `venv/` has pip 25.3. The [pip changelog](https://pip.pypa.io/en/stable/news/) distinguishes the absolute cutoff in 26.0 from duration support in **26.1 or later**. Use `--uploaded-prior-to P7D`. [26.3](https://pypi.org/project/pip/26.3/) was released 2 November 2026 and passes the age screen. Version 26.3.1 from 10 December remains inside the window on 16 December. Manually verify the bootstrap wheel timestamp and trusted hash before upgrading the project environment. Require full seven-day elapsed time per artifact including transitive dependencies. A missing timestamp blocks that candidate. Never assume a locked file or installed pip enforces age automatically.
 
 The [private discussion transcript](../transcripts/Full%20Discussion%20Transcript.html) preserves the original research context. The [production requirements](../product/PRD.md#launch-requirements) document the capabilities the chosen stack must deliver.

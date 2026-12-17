@@ -10,7 +10,7 @@
 ## Project operating budget
 
 - Use openly licensed project software and model components that run without a paid dependency on the existing hardware. The recurring service budget is INR 0.
-- Use local or self-hosted open editions. Leave proprietary services, paid editions, trial credits and closed free tiers outside the project stack. Check the exact version, license, required dependencies and local cost before adoption. See the [tool audit](docs/technical/TOOLING.md#supplied-repository-decisions).
+- Use local or self-hosted open editions. Leave proprietary services, paid editions, trial credits and closed free tiers outside the project stack except for the narrow, purpose-specific allowances in [D-042](docs/architecture/DECISIONS.md). The exceptions cover the existing Windows installation, GitHub code storage and Actions checks, alerts to the verified owner and permitted free data. Inbox access and public hosting require separate decisions. Check the exact version, license, required dependencies and local cost before adoption. See the [tool audit](docs/technical/TOOLING.md#supplied-repository-decisions).
 - Verify data and content permissions separately. Use permitted manual imports while automated access is unresolved. Keep a model-free runtime path.
 
 ## Development workflow

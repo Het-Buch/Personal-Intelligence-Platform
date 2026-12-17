@@ -43,7 +43,8 @@ When the laptop sleeps or shuts down, the runner stops. On startup, it finds mis
 
 1. A watchlist setup shows an entry price range, the conditions that must still hold, and when the setup expires. The setup is eligible from the first full trading session after publication. If it expires before an entry or no setup qualifies, return **Wait** with the reason.
 2. A price touching the range during an eligible session is a signal to review. The owner records the actual fill through manual entry or import. Count the session after the recorded fill as holding day 1 using the exchange calendar. The fill date and price drive position-specific calculations. For a buy or add, apply the ₹3,000 per-stock cap to the cost already invested and pending buys. Show whole shares sized at the top of the entry range. Use available cash and estimated charges when checking affordability.
-3. Review open positions after each valid market close. A target range, adverse price level, or changed thesis can prompt an earlier exit recommendation. At the end of the estimated window, reassess and show **Hold**, **Reduce**, or **Exit** with the reason. A predefined time-based exit can trigger an exit recommendation. The owner decides and executes every trade. For longer-term positions, show a dated review and thesis conditions.
+3. Review open positions after each valid market close. A target range, adverse price level, or changed thesis can prompt an earlier exit recommendation. At the end of the estimated window, reassess and show **Hold**, **Reduce**, or **Sell** with the reason. A predefined time-based exit can trigger an exit recommendation. The owner decides and executes every trade. For longer-term positions, show a dated review and thesis conditions.
+4. Open one portfolio-wide plan. Review the joint cost and exposure before opening any replacement. Recalculate on substitution, expiry or a verified change. After recording an external order, reconcile its partial fills or cancellation. Show unresolved overlaps in review and withhold affected quantities.
 4. Display the data session and freshness with each decision. Use daily high and low for price-based exit checks starting with the first full trading session after the fill. The fill-session bar cannot establish a post-fill threshold hit. A completed eligible daily bar can show that a level was reached. When both thresholds were inside one bar, flag the event order as unknown. Gaps and ambiguous bars cannot establish an execution price, sequence, or fill.
 
 ## Expenses to investable cash
@@ -67,7 +68,7 @@ flowchart TD
 The [expense rules](../product/PRD.md#proposed-expense-rules) and [contract](../technical/TECHNICAL_REQUIREMENTS.md#proposed-expense-contract) define each step.
 
 1. Expense analysis publishes a versioned safe to invest figure with its as-of date, expiry, status, and the obligations and reserve already subtracted.
-2. Investments checks the expiry and subtracts IPO blocks, pending buys and buys completed after the as-of date whose amounts are not already included. Count each commitment once when a pending buy becomes a completed buy. Each reservation carries a unique reference, owner and expiry.
+2. Finance Commitments checks expiry and scope, then subtracts active IPO blocks, remaining pending buys and verified debits absent from the summary. Match each debit by its economic effect and statement inclusion. Transition part of a pending buy to the verified debit on a partial fill. Count each portion once across reservation, settlement and statement refresh. See the [financial write boundaries](../technical/DATABASE_DESIGN.md#financial-write-boundaries).
 3. A corrected statement, closed reservation or newly blocked amount invalidates dependent allocations. Recompute against the latest state before recommending a quantity.
 4. Investments receives the authorised summary fields. Raw bank data and statement storage stay with Expenses.
 
@@ -103,9 +104,53 @@ Exclude titles marked watched unless the owner requests rewatch suggestions. Eve
 
 **Discard** records an outcome for that title only, with an optional reason. Leaving other films untouched produces no feedback. The owner can give feedback after watching. The [memory rules](../technical/MEMORY.md#movie-preferences) govern which signals change ranking. The internal learning reference has no user-facing page or endpoint.
 
+## Cinema
+
+1. Choose area, date, language, party size and format. With a live grant, match a movie shortlist ID to an upcoming release. Without it, use an independently selected title.
+2. Open a [booking link](../technical/PROVIDERS.md#movies-and-cinema) in the owner's browser. Record venue, screen, start time and zone, source and observation time. Compare matching dates, versions and party sizes.
+3. Add ticket subtotal, mandatory fees, taxes, transport and parking once. Label missing components and show a known subtotal. Ask Expenses only for an authorised affordability result.
+4. If a show is cancelled, already started or the price cannot be confirmed, flag it and require a fresh quote. Leave booking to the owner. A venue dismissal changes venue preference only. Save movie feedback separately.
+
+## Music
+
+1. Choose a permitted library or enter titles manually. Resolve artist, recording, version and duration. Keep live, studio and remastered versions distinct. Ask for a correction if a match is ambiguous.
+2. Rank eligible recordings using explicit favourites, listening history and permitted soundtrack leads. A skip alone does not establish dislike. Store reactions by recording and source revision.
+3. Show the exact playlist and proposed additions. Check [provider eligibility](../technical/PROVIDERS.md#music), owner grant, target, revision and deduplication before any write. Default to a local shortlist.
+4. On revocation, stop. On lost acknowledgement, mark Unknown and compare the provider's current membership or receipt before any retry. If access is unavailable, preserve local choices without declaring a successful addition.
+
+## Shopping
+
+1. Enter requirements, region, budget and product links. Use [owner-opened references](../technical/PROVIDERS.md#shopping-and-technology). Confirm exact variant, quantity, condition, seller and warranty region before comparing.
+2. Record dated item price, delivery, taxes, eligibility-limited discounts, return conditions, service support and replacement costs. Separate manufacturer evidence from owner reports and flag repeated or suspicious review patterns.
+3. Compare like-for-like totals and request a budget result only with permission. A missing fee, expired offer or conditional promotion prevents a definitive cheapest or affordable claim. Show the missing evidence, Wait and Skip options.
+4. Save, dismiss or follow the link. Never place an order automatically. Collect actual purchase price, dated comparison baseline and satisfaction separately. If a quote changes, invalidate old savings claims.
+
+## Technology
+
+1. Select topics, components and installed versions explicitly. Fetch only [eligible public metadata](../technical/PROVIDERS.md#shopping-and-technology) without sending a private dependency inventory.
+2. Deduplicate by upstream project, advisory or release ID and revision. Compare affected versions locally. Trace a community report to an upstream advisory or release. Keep unresolved conflicts visible.
+3. Rank relevance, urgency and compatibility. Show the applicable version, evidence, date, licence and suggested follow-up. A withdrawn advisory supersedes its earlier alert. An unavailable source retains dated history only.
+4. Dismiss, save or create a development proposal. Dependency changes follow reviewed builds, cooldown and rollback checks. No update can silently run from a finding.
+
+## Career
+
+1. Select a local CV revision, target roles, location constraints and approved employers. Use [eligible public boards](../technical/PROVIDERS.md#career-communications-and-public-site) or a manually entered posting. Never send a CV to discovery services.
+2. Match the employer and opening ID. Check deadline, region, requirements and source. Merge duplicates while preserving their origins. Prompt for missing facts instead of inventing experience.
+3. Show fit evidence, skill gaps and preparation. Save or dismiss the role independently of applying. Use only explicitly shared skill IDs or a hypothetical expense comparison across domains.
+4. Recheck the live opening, destination and exact CV before any supported submission. A change invalidates approval. Default to owner submission. After an uncertain response reconcile before retry. Track application status and confirmed employer reasons separately from the owner's preferences.
+
+## Public portfolio
+
+1. Select professional text, project links and licensed assets. Produce a sanitised, versioned copy with a content hash. Exclude local paths, account identifiers, private metadata and application secrets.
+2. Preview against both [launch checklists](../technical/SYSTEM_STACK.md#launch-checklists). Check keyboard and mobile access, metadata, image rights, contact consent and deletion. The owner approves the exact artifact and [eligible destination](../technical/PROVIDERS.md#career-communications-and-public-site).
+3. Publish only that hash with separate credentials. No approved host means local preview only. A purely static deployment can use an approved contact link. A form requires isolated contact storage and deletion controls before activation.
+4. Verify the live revision and absence of private connections. On mismatch halt rollout, restore the previous approved artifact or take the site offline. A contact deletion affects the public store alone. Track rollback and deletion evidence independently.
+
+The [module gates](../planning/EVALUATION.md#module-acceptance) and [boundary cases](../planning/TESTING.md#required-boundary-cases) apply to these workflows.
+
 ## Approved action
 
-A proposal records its actor, target, inputs, effect, scope and expiry. An approval is bound to that version. Before execution the worker rechecks permission, target version, remaining budget, and kill-switch state. Approvals for changes that have been edited, expired or revoked are invalid. Results record evidence of execution or a failure state. Trade and IPO recommendations stop at an owner-executed step outside the agent.
+A proposal records its actor, target, inputs, effect, scope and expiry. An approval is bound to that version. Before execution the worker rechecks provider eligibility, current evidence, destination verification, permission, target version, remaining budget, and kill-switch state. Approvals for changes that have been edited, expired or revoked are invalid. Results record evidence of execution or a failure state. Trade and IPO recommendations stop at an owner-executed step outside the agent. On wake-up, discard any obsolete alert and link to the current report. A restored system starts paused and requires fresh authentication and reconciliation.
 
 ## External outage, quota or missing input
 

@@ -9,9 +9,11 @@ The owner wants a production-grade private personal intelligence platform with e
 | What was discussed verbatim? | [Scoped transcript and figures](../transcripts/Full%20Discussion%20Transcript.html) |
 | What must the product do? | [PRD](../product/PRD.md) |
 | What decisions were actually accepted? | [Decision register](DECISIONS.md) |
-| Who owns each boundary? | [Architecture](ARCHITECTURE.md) |
+| Who owns each boundary? | [Architecture](ARCHITECTURE.md) and [system design](SYSTEM_DESIGN.md) |
 | How are the workflows expected to behave? | [Design](../design/DESIGN.md) and [flows](../design/FLOWS.md) |
-| Which contracts and candidate tools apply? | [Technical requirements](../technical/TECHNICAL_REQUIREMENTS.md) and [memory design](../technical/MEMORY.md) |
+| Which contracts and candidate tools apply? | [Database design](../technical/DATABASE_DESIGN.md), [API contracts](../technical/API_CONTRACTS.md), [technical requirements](../technical/TECHNICAL_REQUIREMENTS.md) and [memory design](../technical/MEMORY.md) |
+| How are access, recovery and model quality assessed? | [Security](../technical/SECURITY.md), [evaluation](../planning/EVALUATION.md) and [phase readiness](../planning/DESIGN_ACCEPTANCE.md#readiness-on-16-december-2026) |
+| What can the owner decide now? | [One-page summary](../planning/OWNER_SUMMARY.md), [provider register](../technical/PROVIDERS.md) and [foundation dictionary](../technical/FOUNDATION_SCHEMA.md) |
 | What is the next approved work? | [Implementation plan](../planning/IMPLEMENTATION_PLAN.md) and [tasks](../planning/TASKS.md) |
 | What evidence and version apply? | [Testing](../planning/TESTING.md) and [versioning](../planning/VERSIONING.md) |
 

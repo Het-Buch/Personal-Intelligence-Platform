@@ -30,7 +30,7 @@ Both worktrees started from commit `3641a24`. The merge on 15 December 2026 sett
 | Cost and licensing | The accepted requirement is open-source project tools and zero recurring service charges, with the full production scope and the free exceptions in [D-042](../architecture/DECISIONS.md). Verify any model and dependency before adoption. |
 | Design, hosting and CI | Settled at the merge. Figma and Railway are out. GitHub Actions is an allowed exception for tests and security checks under D-042, with the same checks on the laptop. The selected tool and runtime options still need evidence. |
 | Equity scope and limits | The owner confirmed Indian equities only and a ₹3,000 buy cap per stock. Both worktrees record this rule. Follow D-034 and D-035 for stocks and D-040 for IPO sizing. |
-| Stack detail | The [full system stack](../technical/SYSTEM_STACK.md) names frameworks and phases and stays Proposed in D-041. Every tool in it passes the [tool audit](../technical/TOOLING.md#supplied-repository-decisions). Review the choices against requirements, hardware and executed checks before accepting them. |
+| Stack detail | The [full system stack](../technical/SYSTEM_STACK.md) names frameworks and phases and stays Proposed in D-041. Candidate status alone grants no approval. Check each exact component against the [tool audit](../technical/TOOLING.md#supplied-repository-decisions). Review the choices against requirements, hardware and executed checks before accepting them. |
 
 ## One graph and independent reviews
 

@@ -2,7 +2,7 @@
 
 **Design baseline · 14 December 2026**
 
-[Product requirements](../product/PRD.md) · [Design](../design/DESIGN.md) · [Workflows](../design/FLOWS.md) · [Decision register](DECISIONS.md) · [Technical requirements](../technical/TECHNICAL_REQUIREMENTS.md)
+[Product requirements](../product/PRD.md) · [System design](SYSTEM_DESIGN.md) · [Design](../design/DESIGN.md) · [Workflows](../design/FLOWS.md) · [Decisions](DECISIONS.md) · [Database design](../technical/DATABASE_DESIGN.md)
 
 ## 1. What exists?
 
@@ -18,11 +18,12 @@ flowchart LR
     Policy[Action policy and approvals]
     Jobs[Job runner]
     Adapters[Provider and media adapters]
+    Repos[Scoped repositories]
     Database[(PostgreSQL)]
     Owner --> Client --> API --> Apps
     Apps --> Domain
     Apps --> Policy
-    Apps --> Database
+    Apps --> Repos --> Database
     Jobs --> Apps
     Jobs --> Adapters
     Adapters --> Apps
@@ -39,6 +40,7 @@ The first release boundary is the laptop. The laptop’s scheduled work resumes 
 | Portfolio and market data | Indian instrument identity, prices and timestamps, holdings, lots, INR cash, events and the per-stock buy cap |
 | IPO | Issue lifecycle, eligibility and scoring. Any reservation uses the finance boundary rather than directly modifying an expense record. |
 | Expenses | Local raw imports, reconciliation, categories, reserves, and dated cash summaries |
+| Finance Commitments | Cash-effect reconciliation and scoped available-cash revisions for Investments and IPOs |
 | Entertainment | Title matching and watch or listening history, evidence, permissions to modify approved destinations, preference feedback |
 | Shopping, technology, career | Domain records, evidence and action proposals |
 | Job runtime | Scheduling, durable job state, attempts, leases, and missed-run recovery |
@@ -69,6 +71,8 @@ The client calls the API and receives authorised data. Private database credenti
 5. Historical decisions stay auditable. Conversation state, job state, domain truth, and user approval have distinct lifecycles.
 6. The first workflow uses openly licensed software and has a local, zero-recurring-cost path. Unsupported or stale inputs produce an observable degraded state.
 7. Architectural changes are recorded and reviewed before they become dependencies.
+8. Joint stock and IPO recommendations share one allocation revision. New evidence, a changed commitment or expiry invalidates the affected plan and pending alerts.
+9. Enforce the [security boundaries](../technical/SECURITY.md) at access, publication, dispatch and restore. Use only the [declared projections](../technical/API_CONTRACTS.md#permitted-cross-module-projections) for cross-domain data.
 
 ## 6. When should an agent stop?
 
