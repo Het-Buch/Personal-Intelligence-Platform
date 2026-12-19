@@ -2,7 +2,7 @@
 
 **PostgreSQL 17 · Draft 3 · Migration design for Phases 1 and 2**
 
-[Full catalogue and responsibilities](DATABASE_DESIGN.md) · [Scope and grants](DATABASE_DESIGN.md#transaction-scope) · [API](API_CONTRACTS.md) · [Security](SECURITY.md)
+[Full catalogue and responsibilities](DATABASE_DESIGN.md) · [Proposed Phase 3–8 column dictionary](DOMAIN_SCHEMA.md) · [Scope and grants](DATABASE_DESIGN.md#transaction-scope) · [API](API_CONTRACTS.md) · [Security](SECURITY.md)
 
 ## Reading the tables
 

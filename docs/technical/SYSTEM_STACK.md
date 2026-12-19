@@ -165,7 +165,7 @@ Plan, build, challenge, run, verify, then ship. The builder never grades its own
 | Step | Tools |
 |---|---|
 | Plan | grill-me for open questions, find-skills for missing abilities |
-| Design | The local wireframe, frontend-design |
+| Design | Figma Education for app screens, web and portfolio design, FigJam for diagrams, local wireframes, and frontend-design |
 | Build | Ponytail, project `venv/`, separate branches |
 | Challenge | Independent reviewer, code-review-graph, and [Alibaba Open Code Review](https://github.com/alibaba/open-code-review) once it runs with a free local model |
 | Run and verify | pytest, Playwright, agent-browser on our own app, k6, OWASP ZAP |

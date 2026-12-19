@@ -40,6 +40,14 @@ Trust the Windows account, OS, database administrator and deployment operator. A
 4. Rotate an opaque 256-bit session token at authentication and privilege change. Store only its digest. Use a host-only `__Host-` cookie with Secure, HttpOnly, SameSite Strict, Path=/ and no Domain. Server-side idle timeout 30 minutes, absolute life 12 hours. Logout, recovery, membership removal and account disable invalidate it. Require fresh two-factor verification within five minutes for export, deletion, grant changes and recovery settings. [Session guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)
 5. Check a session-bound synchroniser token plus origin on state changes, including a pre-session token on login. Use a restrictive self-only content policy, deny framing, disable MIME sniffing, send no referrer to movie links, render untrusted strings as plain text and prevent private caching. Keep credentials and private projections out of browser persistence and service workers. [CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
 
+### Session manager and token boundaries
+
+The session manager runs inside FastAPI. `POST /v1/auth/login` verifies the password and starts the five-minute second-factor challenge. `POST /v1/auth/verify` consumes the challenge and issues the opaque cookie. The restricted `identity.session` table stores its digest, verification time, last-seen time, expiry and revocation. The manager checks the session on each private request. Authorisation checks the current role and resource before binding the database scope.
+
+Use a browser session cookie without a persistent `Max-Age` or `Expires` on issuance. The server rejects a session after 30 idle minutes or 12 hours from issuance, whichever comes first. Activity advances the idle window within the 12-hour limit. `POST /v1/auth/logout` revokes the session and clears the cookie. Re-authentication or a privilege change rotates the handle. Private sign-in uses no JWT or refresh tokens.
+
+OAuth belongs to an eligible provider adapter when its API requires delegated access. Request only the scope the owner approves, keep provider tokens server-side in protected secret storage and enforce expiry and revocation at the adapter. Each provider's flow, callback and token refresh rules are defined when that integration is approved. A provider token grants no private app session, role or database access. See the [provider register](PROVIDERS.md).
+
 ## Database scope
 
 - The application first verifies the session or worker capability. In the same short database transaction a narrow protected binder validates a high-entropy session proof or a leased job capability against protected state, membership, expiry, purpose and current generations. It derives the actor and scope. Passing an owner UUID, job ID, role name or caller-set session variable cannot establish authority.

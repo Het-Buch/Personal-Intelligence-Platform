@@ -30,6 +30,18 @@ flowchart LR
 - The later PWA can cache public static app assets. Private responses use no-store and never enter the offline cache. Phone access requires a separate approved network design with HTTPS, session handling, two-step login, origin and device checks and a bounded defensive assessment. The public portfolio runs independently with a separate deployment, data store and secrets.
 - D-042 allows GitHub for code storage and Actions checks. CI receives code and synthetic fixtures only. It runs reviewed tests and defensive checks with minimum token access and pinned dependencies or actions. Run the same checks locally before commit. Keep the local path usable if the free allowance stops CI. [D-042](DECISIONS.md) · [GitHub Actions secure use](https://docs.github.com/en/actions/reference/security/secure-use)
 
+### Listener and routing map
+
+| Process or interface | Address | Callers and scope |
+|---|---|---|
+| FastAPI and the later same-origin browser client | Proposed `https://127.0.0.1:8443` | The browser or local client uses this origin. FastAPI routes `/v1` requests through session, role and resource checks. Verify the bind and trusted local certificate in Phase 1. |
+| PostgreSQL | `127.0.0.1:5432` | The API and runner connect with separate restricted database roles. The browser has no database connection. |
+| Windows Task Scheduler and local runner | No inbound TCP listener | Task Scheduler invokes the runner as a local process. The runner claims due jobs through PostgreSQL. |
+| Redis if the Phase 4 broker qualifies | Proposed `6379/tcp` on the private WSL or container network | Celery and its approved dispatch processes use this listener. Publish no Windows host port. PostgreSQL remains the authority for jobs. |
+| External APIs and owner email | Outbound only to configured provider destinations | Provider adapters enforce the approved endpoint and purpose. The separate public portfolio has its own origin and no route to the private app. |
+
+For a daily report, sign in with `POST /v1/auth/login` and complete the second factor with `POST /v1/auth/verify`. Stage an import with `POST /v1/imports` and confirm its reviewed revision with `POST /v1/imports/{id}/confirm`. A manual run uses `POST /v1/runs`. Read progress and the published result with `GET /v1/jobs/{id}` and `GET /v1/reports/{id}`. The runner reaches these records through scoped repositories and starts no HTTP listener. Apply input validation, ownership, policy and effect approval at their respective points in this flow. See the [route catalogue](../technical/API_CONTRACTS.md).
+
 ## Module responsibilities and contracts
 
 | Owner | Inputs and use cases | Published output or effect boundary |

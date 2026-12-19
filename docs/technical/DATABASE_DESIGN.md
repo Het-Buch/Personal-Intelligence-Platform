@@ -1,8 +1,8 @@
 # Database design
 
-**Logical schema and [Phase 1–2 column dictionary](FOUNDATION_SCHEMA.md) · Design draft 3**
+**Logical schema, [Phase 1–2 column dictionary](FOUNDATION_SCHEMA.md) and [proposed Phase 3–8 column dictionary](DOMAIN_SCHEMA.md)**
 
-[System design](../architecture/SYSTEM_DESIGN.md) · [Technical requirements](TECHNICAL_REQUIREMENTS.md) · [API contracts](API_CONTRACTS.md) · [Acceptance](../planning/DESIGN_ACCEPTANCE.md)
+[System design](../architecture/SYSTEM_DESIGN.md) · [FigJam relationships and full column index](https://www.figma.com/board/JaAaYqGa57vM9ykxWhTaLs?node-id=45-2515) · [Technical requirements](TECHNICAL_REQUIREMENTS.md) · [API contracts](API_CONTRACTS.md) · [Acceptance](../planning/DESIGN_ACCEPTANCE.md)
 
 PostgreSQL is the design source of truth. Modules own their writes. This schema specifies keys, relationships, invariants and access for migrations by phase. It is a design contract for the database and local object store. Physical migrations, query plans and tested grants remain implementation evidence. See [access and recovery](SECURITY.md). Each Phase column gives the first migration that owns that row or capability. Later workflows extend earlier structures through reviewed migrations. Phases 1 and 2 use the [physical column contract](FOUNDATION_SCHEMA.md).
 
@@ -138,7 +138,7 @@ Example with ₹3,000 available and two ₹2,500 all-in candidates, each an indi
 
 | Table | Required fields and relationships | Key or invariant | Phase |
 |---|---|---|---|
-| `media.work`, `media.edition`, `media.episode` | Verified title/year/type, identity and evidence refs. Edition/cut, official runtime and region. Series/season/episode identity | Retain distinct remakes, cuts and episodes. Resolve ambiguous identity before claiming a verified title. Optional artwork evidence carries native dimensions and rights. | 5 |
+| `media.work`, `media.work_revision`, `media.edition`, `media.episode` | Stable work identity and versioned verified title/year. Edition/cut, official runtime and region. Series/season/episode identity | Retain distinct remakes, cuts and episodes. Resolve ambiguous identity before claiming a verified title. Optional artwork evidence carries native dimensions and rights. | 5 |
 | `media.folder_grant`, `media.source_entry`, `media.collection_entry` | Scoped encrypted root or secret reference, grant revision and state. Name and entry type, source and reviewed match. Confirmed work and optional edition/episode | Deduplicate each confirmed identity. Source entries remain separate from the collection, so multiple files can match one work. Scope each scan to current grant and preserve owner corrections across rescans. | 5 |
 | `media.shortlist`, `media.candidate`, `media.candidate_feedback`, `media.saved_pick` | Ranking input revision, candidate and fit explanation, title evidence and Moctale URL or lookup. Per-candidate choice, optional reason, attestation and revision. Saved work | Unique candidate per shortlist/work and one saved pick per owner/work. Keep validates matching shortlist revision and attests strictly above 80%. Optional supplied numeric evidence at or below 80% is contradictory. Save choice and pick together without changing watch status. Enforce one current outcome per shortlist and work. Reversal appends a correction or tombstone, recomputes the pick from all surviving Keeps and refreshes derived learning in the same revision boundary. Independent watch history survives. | 5 |
 | `media.watch_state`, `media.watch_review` | Work, watch status, optional quick reaction and version. Voluntary post-watch rating, comment and optional recommendation-fit verdict | Rating between 0 and 10 under the agreed scale. Keep does not set watched. Replayed imports preserve existing feedback and conflicts require resolution. | 5 |
