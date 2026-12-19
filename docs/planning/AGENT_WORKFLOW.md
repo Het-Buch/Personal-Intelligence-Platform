@@ -9,7 +9,7 @@ Choose the builder by task, available tools, and verifiable evidence. A model ca
 | Work | Initial assignment | Evidence |
 |---|---|---|
 | Requirements, architecture and sequencing | The controller keeps requirements, decisions, interfaces and the task register aligned. An independent reviewer challenges open choices and missing user journeys. | Affected requirement IDs, constraints, alternatives and acceptance cases. |
-| Product design | The designer works from the local wireframe. An independent reviewer checks the screens and prototype behaviour. | Local design artifact, prototype interactions, screenshots where applicable, and checked journeys using sample data. |
+| Product design | The designer works from repository requirements and uses Figma Education for screens, web and portfolio designs. An independent reviewer checks the screens and prototype behaviour. | Reviewed design artifact, prototype interactions, screenshots where applicable, and checked journeys using synthetic examples. |
 | Application and data workflows | The implementation builder runs the first approved local slice. An independent reviewer examines the change and follows the verification plan. Apply the same ownership, privacy, financial, and media rules to all modules. | Exact commit, local test commands, observed application state and independent findings. |
 | Integrations and release | Assign a builder and reviewer with access to the actual environment. The controller reconciles findings and verifies the release evidence. | Provider checks, cost and scope, executed tests, rollback evidence where applicable, and owner's release decision. |
 
@@ -23,12 +23,12 @@ Assign one owner to update each shared contract. Independent review can challeng
 
 ### Reconciliation at the current handoff
 
-Both worktrees started from commit `3641a24`. The merge on 15 December 2026 settled the first three topics. The last stays open.
+Both worktrees started from commit `3641a24`. The merge on 15 December 2026 reconciled the shared work. The owner clarified the Figma allowance on 19 December 2026. The repository documents are the reviewed source of truth. The FigJam board is the visual view of the system design.
 
 | Topic | Shared position or issue to reconcile |
 |---|---|
 | Cost and licensing | The accepted requirement is open-source project tools and zero recurring service charges, with the full production scope and the free exceptions in [D-042](../architecture/DECISIONS.md). Verify any model and dependency before adoption. |
-| Design, hosting and CI | Settled at the merge. Figma and Railway are out. GitHub Actions is an allowed exception for tests and security checks under D-042, with the same checks on the laptop. The selected tool and runtime options still need evidence. |
+| Design, hosting and CI | D-042 allows the owner's free Figma Education plan for app screens, web and portfolio design, and diagrams. Keep private data local. Railway stays out. GitHub Actions mirrors the local tests and security checks. |
 | Equity scope and limits | The owner confirmed Indian equities only and a ₹3,000 buy cap per stock. Both worktrees record this rule. Follow D-034 and D-035 for stocks and D-040 for IPO sizing. |
 | Stack detail | The [full system stack](../technical/SYSTEM_STACK.md) names frameworks and phases and stays Proposed in D-041. Candidate status alone grants no approval. Check each exact component against the [tool audit](../technical/TOOLING.md#supplied-repository-decisions). Review the choices against requirements, hardware and executed checks before accepting them. |
 

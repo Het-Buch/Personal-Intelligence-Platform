@@ -8,13 +8,13 @@ See the [project skill inventory](../../.agents/skills/README.md) and [developme
 
 Use the proposed local stack in [technical requirements](TECHNICAL_REQUIREMENTS.md). For review, keep one local Code Review Graph and two independent review records. Evaluate Alibaba OpenCodeReview only with a qualifying local backend. Use local release scripts, a recorded approval and cooldown, secret detection and executed checks. Once configured within the free allowance, GitHub Actions must run the same tests and security checks after each push. Candidate security tools are MobSF, ZAP and SafeLine Community for their respective deployment surfaces.
 
-The open-and-free rule covers project software, model choices and execution services. The existing Windows machine, the owner's separate assistant sessions and the owner-managed Git remote are workspace context. With GitHub Actions for tests and security checks and the owner's email account for alerts, they are the free exceptions in [D-042](../architecture/DECISIONS.md). None of them becomes an app dependency. Public evidence links and manual data imports remain subject to separate access and data-use terms.
+The open-and-free rule covers project software, model choices and execution services. [D-042](../architecture/DECISIONS.md) lists the permitted free services, including GitHub Actions for checks, owner email for alerts and the owner's Figma Education plan for design. Figma and FigJam use synthetic examples and approved public content only. Public evidence links and manual data imports remain subject to separate access and data-use terms.
 
 ## Supplied repository decisions
 
 **Audit scope, 15 December 2026.** The 40 supplied names plus 29 other named tools from the stack discussion yield 69 entries. The merge added rows 70 to 104 for app tools from the full system stack, for 104 entries. Related features and variants are grouped, such as GitHub hosting and release services, Anthropic frontend-design under its skill collection, and grill-me under Matt Pocock's skills. Engineering capabilities and launch checklists are outside this software tally.
 
-**Historical result for rows 1–104.** 78 eligible, 15 with open components only, 1 allowed exception, 6 excluded, and 4 unverified. The original 40 contribute 22 eligible, 12 open component only, 2 excluded, and 4 unverified.
+**Current classification for rows 1–104.** 78 eligible, 15 with open components only, 2 allowed exceptions, 5 excluded, and 4 unverified. The original 40 contribute 22 eligible, 12 open component only, 2 excluded, and 4 unverified.
 
 - **Eligible.** The listed source, edition, local component or instruction files have an open license and can be considered without paying for a service. This is a license and cost screen. Pin the actual version, inspect dependencies and prove local execution before adoption.
 - **Open component only.** The repo contains open code, but the supplied workflow depends on a hosted or proprietary component, or an end-to-end zero-cost local path is unverified. Keep it outside the plan as supplied.
@@ -98,7 +98,7 @@ Licenses were checked against upstream repository declarations or published lice
 | 66 | Playwright | Eligible. Apache-2.0. [Upstream](https://github.com/microsoft/playwright/blob/main/LICENSE) | Local browser tests, using an eligible browser build. |
 | 67 | Chroma | Eligible. Apache-2.0. [Upstream](https://github.com/chroma-core/chroma/blob/main/LICENSE) | Local alternative to pgvector only if retrieval results warrant it. |
 | 68 | yfinance | Open component only. Apache-2.0 client. [Upstream](https://github.com/ranaroussi/yfinance/blob/main/LICENSE.txt) | The client license gives no right to automate Yahoo Finance data access. Use permitted file imports. |
-| 69 | Figma | Excluded. Proprietary hosted editor. [Upstream](https://help.figma.com/hc/en-us/articles/13838684089751-Starter-plan-overview) | Free plan does not qualify. Use the local wireframe. |
+| 69 | Figma and FigJam | Allowed exception. Proprietary design tools on the owner's free Education plan. [Figma for Education](https://www.figma.com/education/) | **Allowed under D-042** for app screens, web and portfolio design, and system diagrams. Use synthetic examples and approved public content only. Repository documents remain the reviewed source of truth. |
 
 ## App stack tools
 

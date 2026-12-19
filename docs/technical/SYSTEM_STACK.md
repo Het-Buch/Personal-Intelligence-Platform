@@ -6,7 +6,7 @@
 
 Nothing from the owner's notes is dropped. Each capability has a delivery phase or a specific trigger. D-042 governs the eligible implementation of each capability. Use the decisions below for the next design handoff. The layer inventory preserves later candidates and their adoption triggers. A named candidate is never an automatic dependency. Business acceptance, installation, and executed release evidence are tracked separately in [design acceptance](../planning/DESIGN_ACCEPTANCE.md).
 
-Every adopted component must meet [D-042](../architecture/DECISIONS.md). Its allowed exceptions cover Windows, GitHub for code and Actions, the owner's email account and permission-checked free data sources. Use the [tool audit](TOOLING.md#supplied-repository-decisions) to verify the exact edition, license, version and dependencies before adoption.
+Every adopted component must meet [D-042](../architecture/DECISIONS.md). Its allowed exceptions cover Windows, GitHub for code and Actions, the owner's email for alerts, and permission-checked free data sources. The owner's free Figma Education plan supports design work with synthetic examples and approved public content. Use the [tool audit](TOOLING.md#supplied-repository-decisions) to verify the exact edition, license, version and dependencies before adoption.
 
 ## How the parts connect
 
