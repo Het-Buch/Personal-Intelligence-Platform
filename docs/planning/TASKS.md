@@ -17,5 +17,6 @@ This is the development work queue. The app’s persistent task and job state is
 | T-011 · Testing and versioning | Draft complete | [Testing plan](TESTING.md) and [versioning policy](VERSIONING.md) are linked and mapped to the initial milestone. Application test and release evidence begins with implementation. |
 | T-012 · Security and evaluations | Design specified | [Security](../technical/SECURITY.md) and [evaluation criteria](EVALUATION.md) define measurable gates. Execute with the applicable phase and retain observed evidence. |
 | T-013 · Foundation qualification | Pending implementation approval | Require pip 26.1 or later in `venv/` for P7D. Qualify patched Python and PostgreSQL, compatible pinned wheels and local release controls. Start synthetic-only. Run two-owner isolation, migration, recovery, timing and retry checks before a real import. |
+| T-014 · Stock policy and schema follow-up | Complete | [Independent recheck](DESIGN_ACCEPTANCE.md#phase-4-stock-policy-recheck) passed on 19 December 2026. Verified finding 20, carried dividend credit, the common sell and 180-day floor, Investments and IPO diagrams, the database ER diagram, and context links. |
 
 Update status and add a result pointer only after the described evidence exists. Track missing decisions and dependencies in the [decision register](../architecture/DECISIONS.md).

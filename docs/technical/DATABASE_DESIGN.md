@@ -72,6 +72,8 @@ Choose a single eligible row ordered by due time, priority descending and ID wit
 
 ## Finance
 
+The diagram includes the [Phase 4 stock decision and evidence tables](DOMAIN_SCHEMA.md#stock-decision-outputs-and-evidence). Use the dictionary for column-level foreign keys, scope and checks.
+
 ```mermaid
 erDiagram
     SECURITY ||--o{ LISTING : identifies
@@ -97,6 +99,38 @@ erDiagram
     CASH_EFFECT ||--o{ CASH_INCLUSION : matches
     DECISION ||--o{ EVIDENCE_LINK : cites
     DECISION ||--o{ OUTCOME : evaluates
+
+    DECISION ||--o| EQUITY_DETAIL : describes
+    SECURITY ||--o{ EQUITY_DETAIL : identifies
+    DAILY_BAR o|--o{ EQUITY_DETAIL : prices
+    EQUITY_DETAIL ||--o{ EQUITY_EXIT_LOT : selects
+    LOT ||--o{ EQUITY_EXIT_LOT : supplies
+
+    SECTOR_RISK_REVIEW o|--o{ EQUITY_DETAIL : informs
+    SECTOR_RISK_REVIEW ||--o{ SECTOR_RISK_INPUT : records
+    EVIDENCE_OBSERVATION o|--o{ SECTOR_RISK_INPUT : supports
+    EXPOSURE_GROUP ||--o{ EXPOSURE_MEMBER : contains
+    SECURITY ||--o{ EXPOSURE_MEMBER : identifies
+    EXPOSURE_GROUP ||--o{ EXPOSURE_INPUT : evaluates
+    EQUITY_DETAIL ||--o{ EXPOSURE_INPUT : pins
+
+    PORTFOLIO_ACCOUNT ||--o{ DIVIDEND_RECEIPT : receives
+    SECURITY ||--o{ DIVIDEND_RECEIPT : pays
+    DIVIDEND_RECEIPT ||--o{ DIVIDEND_LOT_CREDIT : allocates
+    LOT ||--o{ DIVIDEND_LOT_CREDIT : retains
+    DIVIDEND_LOT_CREDIT ||--o{ DIVIDEND_RECOVERY_INPUT : contributes
+    DIVIDEND_RECOVERY ||--o{ DIVIDEND_RECOVERY_INPUT : pins
+    POSITION_STATE ||--o{ DIVIDEND_RECOVERY : calculates
+    DIVIDEND_RECOVERY o|--o{ EQUITY_DETAIL : informs
+    DIVIDEND_RECOVERY o|--o{ DIVIDEND_LOT_CREDIT : qualifies
+
+    SECURITY ||--o{ POSITION_STATE : aggregates
+    POSITION_STATE ||--o{ UNDERWATER_EPISODE : tracks
+    UNDERWATER_EPISODE ||--o{ UNDERWATER_SAMPLE : contains
+    MARKET_SESSION ||--o{ UNDERWATER_SAMPLE : dates
+    DAILY_BAR o|--o{ UNDERWATER_SAMPLE : prices
+    DIVIDEND_RECOVERY o|--o{ UNDERWATER_SAMPLE : supplies
+    UNDERWATER_EPISODE o|--o{ OUTCOME : supports
 ```
 
 | Table | Required fields and relationships | Key or invariant | Phase |
@@ -118,19 +152,24 @@ erDiagram
 | `expense.cash_summary`, `expense.summary_account` | Formula revision, balance, obligations, reserves, safe cash, effective time, status, expiry. Each confirmed account's statement revision and cutoff | Append revisions and retain coverage and balance reconciliation. Inconsistent account periods where a transfer cannot be matched leave the estimate incomplete. Publish only the approved summary projection. | 3 |
 | `finance.cash_effect`, `finance.allocation_state` | Stable economic effect ID, principal, reserve, charges, verified debit or release, owner cash revision | Each reserve identifies its stock commitment or, from Phase 4, an IPO application. Each stock debit identifies one holding event. Unique effect per typed origin, component and business event. Keep verified blocks until evidenced release. | 2 |
 | `finance.cash_inclusion` | Cash summary and economic effect, evidence and counted amount | Unique summary/effect. Deduct only unmatched verified debits and active residual reservations once. | 3 |
-| `ipo.issue`, `ipo.issue_observation`, `ipo.application_record` | Shared issue identity, issuer, segment and dated official terms. Versioned subscription, valuation, risk or unofficial context. Owner-confirmed lots, block, allotment, refund and listing link | Validate window and issue lot rules against a verified revision. Recorded block does not imply allotment. Cash effects reconcile block, actual debit and released remainder. | 4 |
+| `ipo.issue`, `ipo.issue_observation`, `ipo.application_record` | Shared issue identity, issuer, segment and dated official terms. Versioned subscription, valuation, risk or unofficial context. Owner-confirmed lots, block, allotment, refund and listing link | Verify issue window and terms. Cap recommendations at one lot per issue while preserving actual owner records. Recorded block does not imply allotment. Cash effects reconcile block, actual debit and released remainder. | 4 |
 | `decision.rule_version` | Immutable domain, rule version, parameter digest and approval state | A signed-off rule version is required for any dependent positive action. | 1 |
 | `decision.record`, `decision.evidence_link` | Immutable decision linked to a rule version, dated evidence, scope, action, explanation and supersession | Descriptive or withheld only in Phase 2. Phase 4 adds price ranges, horizons, quantity, total fees, exits, uncertainty and alternatives. | 2 |
-| `decision.outcome` | Decision revision, checkpoint, kind, benchmark, date, costs and status | Unique checkpoint and kind per revision. Distinguish realised and hypothetical outcomes. | 4 |
+| `decision.outcome` | Decision revision, checkpoint, kind, market and sector benchmarks, cost, underwater state and dated long-loss verdict | One current outcome per decision, checkpoint and kind. Append assessment revisions and pin the applicable actual episode. Keep simulated entries and duration separate. | 4 |
+| `decision.equity_detail`, `decision.equity_exit_lot` | Style, entry zone and expiry, warning and basis, selected lots, price-only break-even and effective sell floor, target or trail, decline class, recovery level, scenarios and estimated range | One equity detail per decision revision. Reconcile selected lots and costs under the position lock. Reconcile locked credits and check the minimum exit price against the effective floor. | 4 |
+| `market.sector_risk_review`, `market.sector_risk_input` | Sector and scheme, monthly or results review, rating and dated factor values and source observations | Version the review and its scoped inputs. Bind the current qualifying review to each affected equity decision. | 4 |
+| `investment.exposure_group`, `investment.exposure_member`, `decision.exposure_input` | Versioned shared exposures, canonical members with membership evidence, and before/after risk inputs on a decision | One member per canonical security and group revision. Keep the exact evaluated group revision. Overlapping risk groups are reported independently of sector weights. | 4 |
+| `investment.dividend_receipt`, `investment.dividend_lot_credit`, `investment.dividend_recovery`, `investment.dividend_recovery_input` | Confirmed cash, allocation by entitled lot, retained entitlement inputs, trailing yield on cost and locked qualifying sell-floor credit | Deduplicate economic receipts across imports. Credit cash only once and evaluate the exact 1% threshold on confirmed retained cost and eligible cash. Carry credits for retained shares across later windows and dividend cuts. | 4 |
+| `investment.underwater_episode`, `investment.underwater_sample` | First verified date below the effective sell floor, ongoing duration, closure reason and dated market-session evidence | One active episode per scoped position. Missing evidence leaves coverage incomplete. Recovery or actual full disposal ends the episode. A fresh holding gets its own history. | 4 |
 
 ### Financial write boundaries
 
 1. Confirm a scoped import by locking its preview and applying the domain's identity rules. Insert accepted facts, receipt and follow-up job atomically. Any unresolved overlap remains in review. Derive new lot/exposure and cash revisions from confirmed facts. Validate corrected source revisions before replacing a current summary.
 2. Lock the owner finance allocation revision before the canonical security state when changing a commitment or publishing a final actionable quantity. Read latest confirmed holdings, execution session, quote, verified cash summary and unresolved commitments together. Recheck versions just before saving the advice and outbox. A new cash hold requires an explicit recorded commitment. A recommendation alone reserves no money.
-3. For a Buy or Add with valid evidence, let `P` be the upper exchange-valid entry price and `H` be the nonnegative remainder of ₹3,000 after remaining purchase principal and outstanding pending principal. Choose the largest whole `q` satisfying `q × P ≤ H` and `q × P + estimated_charges(q, P) ≤ available_cash`, then apply tighter approved risk limits. Use the exact applicable fee estimate. Unknown basis, insufficient free cash or a stale dependency withholds an actionable quantity. Record imports truthfully even when a confirmed position is already above cap. Exit thresholds and owner fills are distinct from prices touched in daily bars.
+3. For a Buy or Add with valid evidence, let `P` be the upper exchange-valid entry price and `H` the nonnegative remainder of ₹3,000 after holding and pending purchase principal. Find the maximum whole `q` with `q × P ≤ H` and `q × P + estimated_charges(q, P) ≤ available_cash`. Apply the versioned conviction and exposure rules to choose a supported quantity within the bound. Unknown basis, insufficient cash or stale required evidence withholds the size. Record imported fills and positions truthfully.
 4. A partial fill moves verified quantities from the pending buy into holdings using the actual confirmed principal. Keep the remaining quantity at reserved price. By cash effect ID, replace the filled amount of the reserve with the verified debit until its matching statement includes it. A full fill, expiry or correction never implies a recorded bank block has released. Lock allocation, ordered security IDs and then the commitment head. Outstanding shares equal revised total minus verified cumulative fills and confirmed cancellations, never below zero. Multiply by the current verified ceiling for outstanding principal. For cash, add a separate estimate of unpaid charges on the remaining order using its latest cumulative fills and fee schedule. Replace estimates with verified charges as they arrive, subtract previously booked components once and withhold sizing if fees cannot be bounded. For example ₹900 principal with ₹10 fees consumes ₹910 cash and ₹900 stock headroom. A confirmed cancellation releases only that residual reservation. Deduplicate fills across imports and manual records by verified identity. A mismatched retry, unclear manual overlap, late fill after cancellation or out-of-order amendment freezes affected sizing and enters reconciliation. Preserve the incoming evidence and resolve by a new revision before changing capacity.
 5. IPO assessment prices the official issue lot at the verified upper price and considers eligibility, risk and safe cash. Preserve the cap exemption for applications. On allotment, spend actual confirmed cash and release only verified unblocked cash. Recognise listed shares in the same holding ledger. Further purchases use the stock cap.
-6. Size one owner-wide joint plan across equities and IPOs. Order eligible ideas by the versioned approved priority rule and stable subject ID, checking remaining cash including fees, per-security headroom and aggregate risk after each item. Without an approved priority policy show alternatives only. A replacement requires a fresh total and exposure calculation. A second simultaneous plan cannot reuse the same head. Serialize publication under the allocation lock and compare the prior plan revision. Invalidate the entire plan on a fill, new block, policy or evidence change, expiry or cash correction. Never sum unrelated historical cards. Recheck all constraints when presenting a plan as current.
+6. Size one owner-wide joint plan across equities and IPOs. Order eligible ideas by versioned priority, then prefer the otherwise-equivalent idea with less existing sector or shared exposure, then use stable subject ID. Check remaining cash including fees, per-security headroom, and current risk revisions after each item. Recommend at most one lot per IPO issue. Without a qualified priority policy show alternatives only. Recalculate replacements, serialize publication under the allocation lock, and invalidate on a fill, new block, policy or evidence change, expiry or cash correction. Recheck constraints before returning a current plan.
 
 Example with ₹3,000 available and two ₹2,500 all-in candidates, each an indivisible lot or share. At most one belongs to the joint plan. The other can only replace it. A confirmed ₹2,500 commitment immediately leaves ₹500 available. A later statement inclusion of the corresponding debit must leave the same distinct economic cost.
 

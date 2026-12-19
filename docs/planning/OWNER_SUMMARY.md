@@ -20,7 +20,7 @@ Email alerts go only to your verified address and omit private figures. Reading 
 | 1 | Local sign-in, safe imports, recovery and scheduled work tested with invented records. |
 | 2 | Daily Indian stock report with dated prices and reasons for missing information. |
 | 3 | Expenses, savings, upcoming bills and money available after reserves. |
-| 4 | Tested stock and IPO assessments within cash and risk limits. The ₹3,000 cap covers stock principal and pending buys. IPOs use a separate lot rule. |
+| 4 | Tested stock and IPO assessments within cash and risk limits. The ₹3,000 cap covers stock principal and pending buys. IPOs have a one-lot-per-issue ceiling. |
 | 5 | Movie and show recommendations, cinema comparisons, music discovery and personal preferences. |
 | 6 | Shopping comparisons, technology updates and job matching. |
 | 7 | Complete private screens, accessibility and recovery checks on supported devices. |
@@ -32,8 +32,8 @@ Plan for about **500 labels** across three modules. That means 100 music picks, 
 
 ## Decisions still yours
 
-- Confirm the order, the [nine stock rules](../product/PRD.md#proposed-stock-agent-rules) and [ten expense rules](../product/PRD.md#proposed-expense-rules). Set loss and concentration limits, reserves, cash expiry and the IPO ceiling. One lot is a suggestion.
-- Confirm the price-file routine, which music app you use, Wikidata for movie discovery, and whether the first screen should be expenses in Phase 3 or entertainment in Phase 5.
-- Choose backup storage and key custody. Decide separately on a private repository, inbox access, GitHub Pages hosting and installing WSL in Phase 4. Existing restrictions remain in effect until changed.
+- The [stock decision rules](../product/PRD.md#stock-decision-rules) are confirmed. The three open finance and recovery inputs are the daily price-file routine, the [ten expense rules](../product/PRD.md#proposed-expense-rules) including reserves and cash expiry, and where to keep the backup key.
+- Confirm which music app you use, Wikidata for movie discovery, and whether the first screen should be expenses in Phase 3 or entertainment in Phase 5.
+- Separate later choices include backup storage, a private repository, inbox access, GitHub Pages hosting and installing WSL in Phase 4. Existing restrictions remain in effect until changed.
 
-The design passed independent review and awaits your approval. On 17 December 2026, the reviewer verified after restart that PostgreSQL listens only on `127.0.0.1` and that its access rules allow only local and loopback connections. Finding 16 is closed. Phase 1 uses synthetic records while later product choices are still open. [Open decisions and checks](DESIGN_ACCEPTANCE.md#decisions-and-validation-gates)
+Draft 3 passed independent review. The [stock-policy recheck](DESIGN_ACCEPTANCE.md#phase-4-stock-policy-recheck) passed on 19 December 2026. The reviewer verified PostgreSQL loopback-only access on 17 December 2026 and closed finding 16. The design awaits your approval. Phase 1 uses synthetic records. [Open decisions and checks](DESIGN_ACCEPTANCE.md#decisions-and-validation-gates)
