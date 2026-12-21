@@ -15,6 +15,8 @@ Choose the builder by task, available tools, and verifiable evidence. A model ca
 
 Use the separate implementation and design branches and worktrees. The controller assigns nonoverlapping files or outcomes and identifies who integrates changes after owner authorisation. Keep assistant authorship credits out of repository content and Git metadata. Both roles start from [AGENTS.md](../../AGENTS.md) and use the same product documentation. The current work is design-only until the owner authorises application implementation.
 
+Commit and push your assigned branch after a meaningful chunk of work or at least every two hours of active work, whichever comes first. Skip commits for trivial single edits. Every commit uses the owner's noreply identity and carries no tool credits. Merge only when the owner explicitly requests it.
+
 ## Shared decisions across worktrees
 
 Before changing a shared requirement, compare the current decision register and relevant requirements in both worktrees, including uncommitted changes. Use the owner's confirmed requirements as the authority. Record open technical choices as proposals and keep verified facts separate from untested plans. Check decision IDs in both worktrees before allocating a new one.
