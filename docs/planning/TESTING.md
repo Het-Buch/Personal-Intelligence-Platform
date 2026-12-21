@@ -18,13 +18,44 @@ Testing earns confidence at a particular boundary. Start with tests that would c
 
 Start with synthetic data. Use a small set of fixtures for two owners, dated prices, repeatable holdings imports, duplicate requests, a demonstrably stale input, and recovery after interruption. Test with injected clocks and stubbed provider responses so core results are repeatable. Separately smoke-test permitted provider integrations when they are selected.
 
+## Test types by starting phase
+
+The phase is the first runnable use of each type. Extend the same coverage as each module lands.
+
+| Test type | Starts | First application |
+|---|---|---|
+| Unit | Phase 1 | Deterministic calculations, validation and policy decisions. |
+| Integration | Phase 1 | PostgreSQL roles, migrations, transactions and job claims. |
+| Functional | Phase 1 | Synthetic flow through the real local API and database. Add browser checks as screens land. |
+| Security | Phase 1 | Secrets, dependencies, static Python checks and permissions/RLS. Add bounded OWASP ZAP before network access in Phase 7. |
+| Performance | Phase 1 | Laptop timing, memory, queue lag and recovery benchmarks. |
+| Property-based | Phase 1 | Import replay and core policy invariants. Add the money invariants as those workflows land. |
+| Data validation | Phase 1 | Versioned schemas and error previews for synthetic inbound files. |
+| Contract | Phase 1 | Tests generated from the OpenAPI spec and versioned format fixtures for inbound adapters. |
+| Regression | Phase 1 | Reproduce bugs and retain reviewed synthetic snapshots as the reports and cards land. |
+| User acceptance (UAT) | Phase 1 | Owner runs and signs off the applicable script at the end of every phase. |
+| A/B and model evaluation | Phase 4 | Offline comparison and shadow mode for stock and expense rules. Phases 5–6 add live interleaved comparison for movie, music and job rankings. |
+
+## How the checks run
+
+- **Property-based.** Use Hypothesis with pytest. Generate holdings, pending buys, order prices, fees, dividend receipts, evidence gaps and repeated import sequences. Preserve failing examples as reproducible regressions.
+  - A proposed buy keeps cost-basis principal plus pending and proposed buys within ₹3,000. An existing over-cap position gets zero new shares. Quantity is a whole, nonnegative number of shares.
+  - The sell floor is at or above dividend-adjusted break-even for the same retained lots and charges. A trailing exit level never ratchets down within the same active trail. Test any approved split or new holding as a separate state transition.
+  - Locked dividend credit stays nonnegative and never exceeds confirmed net receipts attributable to the retained shares. Replays, partial sales and window rollovers conserve eligible credit without counting money twice.
+  - Incomplete coverage yields no positive investable cash from the cash summary. Replaying an identical import leaves committed rows, balances and downstream effects idempotent.
+- **Inbound data validation.** Every inbound file, including prices, indices, statements and holdings, passes a declared, versioned schema before its rows enter staging. Check required columns, types, decimal ranges, dates and time zones, currency, duplicate keys and the applicable exchange session calendar. Use strict Pydantic schemas at API boundaries. Evaluate Pandera for tabular checks against the same fixtures and keep the existing bounded parser and explicit validators if it adds no value. Show file or row locations and reasons for failures in the import preview. Keep invalid records out of staging and balances. Track every rejected or duplicate input in the preview without silently dropping it.
+- **API and provider contracts.** Generate positive and negative API checks from the versioned OpenAPI document and run them against an isolated app with synthetic state and external adapters disabled. Compare request and response schemas and declared status codes. Evaluate Schemathesis against the Phase 1 API, with bounded runs and fixed replay cases for CI. Keep versioned provider format fixtures and replay them through the same parsers used by the app. Exercise explicit ownership and RLS cases separately against PostgreSQL.
+- **Security checks.** Run gitleaks, pip-audit on the pinned Python dependency set, and application permission and PostgreSQL RLS tests locally and in GitHub Actions. Evaluate Bandit for the Python static security check, then run the same qualified ruleset in both environments. Record scope, confirmed findings and reviewed exceptions. An unavailable dependency audit is recorded as blocked. Limit the free public advisory lookup to public package names and versions. Run the bounded OWASP ZAP check against the isolated owned application before network access and at the applicable release gate, with synthetic data and third-party calls disabled.
+- **Regression.** For every bug fix, first add a test that fails for the observed behavior and passes after the fix. Keep reviewed snapshot outputs for the daily report, stock decision card and cash summary. Use synthetic fixtures and fixed clocks, inputs and ordering. Review any snapshot change against the approved business rule and rerun the full regression set before each release.
+- **A/B and model evaluation.** Starting in Phase 4, compare the current and proposed stock and expense rules on identical point-in-time history, then run challengers in shadow mode. In Phases 5–6, interleave eligible picks from the current and proposed movie, music and job rankers in one unlabelled list. Attribute explicit Keep, rating and Save feedback to the proposing ranker. Use the existing holdout and pass marks for promotion. See [comparison rules](EVALUATION.md#champion-and-challenger-comparisons).
+
 ## Add these when the feature exists
 
 - **Browser and accessibility.** Use Playwright or a verified browser tool for login, imports, charts, keyboard navigation, smaller layouts, form error recovery and approvals. Inspect backend state after a browser action. This proves the UI invokes the real flow.
 - **Provider contracts.** Use format fixtures and a tightly scoped live smoke test for an approved adapter. Check schema drift, missing fields, timestamps, quotas, rounding and permission assumptions. This catches failures local code cannot control.
 - **Finance backtests.** Use versioned point-in-time data and fee and lot fixtures for the phase in scope. Validate MACD, RSI and the other accepted features against independent reference values and exercise warm-up, flat prices, missing bars and corporate actions. Use chronological walk-forward splits. Exclude training examples whose outcome window overlaps the evaluation period. Use only inputs known by the decision time, including historical instrument eligibility and delistings where relevant. Set minimum out-of-sample observations, net performance and risk criteria before evaluating the holdout. Simulate execution from the next eligible session with costs, spreads or slippage as applicable. Report results against the simpler rule and benchmark and reconcile metrics with independent totals.
 - **Recommendation and policy evals.** Add fixed examples before a model can affect recommendations or tools. Cover correct abstention, stale evidence, permission boundaries, untrusted external text, context isolation and output shape. Consider promptfoo once eval cases are useful. The final money and permission decisions remain deterministic. Use the [evaluation gates](EVALUATION.md) for baselines, holdouts, metrics and rollback.
-- **Security checks.** Start with dependency and secret checks plus application and database permission tests. Evaluate a bounded defensive web scan of the owned app before exposing it over a network. MobSF has a role if a native or packaged mobile artifact exists.
+- **Packaged mobile security.** Use MobSF if a native or packaged mobile artifact exists.
 - **Performance and recovery.** Measure timing, memory, schedule lag, queue age, and data size on the actual laptop with expected data. Verify backup restore and migration recovery before trusting a private dataset to the system. Add sustained-load tests when real service or worker thresholds are at risk. Freeze [pilot thresholds](EVALUATION.md#laptop-trial) before the first measured run.
 
 ## Release checks for tool eligibility
@@ -113,10 +144,37 @@ Record the license and edition of each pinned addition, required services and te
 | Lose the live Redis notification, then reconnect or revoke access | The screen refetches authorised state. Revoked sessions receive no further updates. Polling works during a Redis outage. |
 | Send public catalogue and private report requests through a read replica deployment | Catalogue reads can use the replica. Private reads use the primary and fail closed when it is unavailable. |
 
+## Owner acceptance scripts
+
+At the end of each phase, the owner runs its five tasks through the normal entry points and records the candidate commit, fixture version, observed results and Pass, Fail, Blocked or Not run for each task. Use synthetic data until real data is approved. Record the owner's dated sign-off before marking the phase complete. A failed or missing required result keeps the phase open. Keep results local and redact identifying data from shared evidence.
+
+| Phase | Tasks and expected results |
+|---|---|
+| 1. Local foundation | Run the five [PowerShell commands](#phase-1-owner-commands) for login, owner isolation, import replay, job recovery and backup restore. |
+| 2. First vertical slice | Preview a price file with an invalid session → the row and reason appear.<br>Import a valid price file → expected prices and dates are shown.<br>Record a partial fill → holdings and pending shares reconcile.<br>Open the daily report → inputs and MACD/RSI match the fixture.<br>Miss a scheduled run and resume with stale data → one dated report appears and price-dependent advice stays withheld. |
+| 3. Expenses and allocation | Import overlapping statements → overlaps count once.<br>Review a transfer and a refund → both follow the expected cash rules.<br>Confirm the cash summary → the total matches the fixture to the paise.<br>Use an incomplete statement period → no positive investable-cash figure appears.<br>Correct an amount while allocation is queued → the stale allocation is invalidated and rebuilt once. |
+| 4. Equities and IPOs | Review a stock with pending orders → proposed whole shares respect the ₹3,000 principal cap.<br>Open a falling holding → Hold or Wait and the recovery plan are shown.<br>Review a qualified dividend fixture → the effective exit floor and the 180-day assessment agree.<br>Inspect a concentrated, high-risk sector → fresh buys show Wait.<br>Review an eligible IPO → at most one lot is suggested and execution remains manual. |
+| 5. Entertainment and memory | Import a folder and a pasted list → recognised titles and duplicates appear in preview.<br>Correct a wrong edition → the correction survives a restart.<br>Open a movie with missing runtime or artwork → it stays visible with its verification link.<br>Keep, discard or rate a title → saved feedback affects the next applicable recommendations.<br>Review music picks and approve a collection change → only the approved action runs, once. |
+| 6. Shopping, technology and career | Compare two shopping offers → landed cost and evidence match the fixture.<br>Review a technology advisory → its version and applicability are clear.<br>Save an eligible job → it appears once and a stale listing stays ineligible.<br>Revoke a job action approval → submission is blocked.<br>Open the cross-module summary → sources and missing evidence are visible without private-data leakage. |
+| 7. Private app readiness | Complete login and an import at phone width → the flow fits and errors remain visible.<br>Navigate the key flow by keyboard → focus and feedback are usable.<br>Trigger an eligible alert → the verified owner receives it once.<br>Stop the agent while work is queued → no new external action is authorised.<br>Restore a backup and measure the nominated workflow → restoration and laptop operating gates pass. |
+| 8. Public portfolio | Review the approved build on a phone → layout and calls to action work.<br>Navigate the public site by keyboard → focus and forms work.<br>Open an invalid URL and preview a shared link → the custom 404 and metadata appear.<br>Use the approved contact flow → validation, consent and confirmation match its design.<br>Inspect the public build and requests → only approved public content is present and no private endpoints are contacted. |
+
+### Phase 1 owner commands
+
+Phase 1 delivers the test targets below in `tests/acceptance/test_phase1_owner.py`. Run each command from the project root after the Phase 1 candidate and its test dependencies are installed. The targets must exercise the real local API, runner and backup path using a disposable PostgreSQL database, two synthetic owners and a local delivery sink. Each command should print an observed result the owner can compare with the expectation. A missing or skipped target leaves the check incomplete.
+
+| Task | PowerShell command | Expected result |
+|---|---|---|
+| Sign in and read your own record | `& .\venv\Scripts\python.exe -m pytest -v -s tests/acceptance/test_phase1_owner.py::test_own_record` | Synthetic owner A signs in through the API and can read A's record. |
+| Try opening another owner's record | `& .\venv\Scripts\python.exe -m pytest -v -s tests/acceptance/test_phase1_owner.py::test_other_owner_record` | Reuse A's session with B's record URL. The API denies access, no record data is returned, and PostgreSQL denies the read under A's role scope. |
+| Replay a file import | `& .\venv\Scripts\python.exe -m pytest -v -s tests/acceptance/test_phase1_owner.py::test_import_replay` | Submit the same synthetic file twice through the import workflow. The committed row and resulting effect each appear once. |
+| Interrupt and resume a job | `& .\venv\Scripts\python.exe -m pytest -v -s tests/acceptance/test_phase1_owner.py::test_job_recovery` | Interrupt a synthetic job before completion, resume it, and observe one completed result. |
+| Restore an encrypted backup | `& .\venv\Scripts\python.exe -m pytest -v -s tests/acceptance/test_phase1_owner.py::test_backup_restore` | Restore into quarantine within the Phase 1 time limit. Counts and access boundaries match, and revoked authority stays revoked. |
+
 ## How a change is accepted
 
 The controller selects required checks before building. The builder records what changed and runs local checks. An independent reviewer checks the actual diff or design against the requirement, follows affected paths, and challenges important assumptions. The reviewer can use Ponytail and, when code exists, code-review-graph for structural context. Tool output is corroborated by reading source and running the correct checks.
 
-For a release, retain the version, command or workflow, fixture version, environment, actual result, and relevant state samples. Record failed or unexecuted checks and explain their impact before a release decision. Approve release only when required evidence is available. Re-run affected checks after a fix. Keep temporary reports and private artifacts under .work/ and publish only sanitised results.
+For a release, retain the version, command or workflow, fixture version, environment, actual result, and relevant state samples. Record failed or unexecuted checks and explain their impact before a release decision. Approve release only when required evidence and owner sign-off are available. Keep temporary reports and private artifacts under .work/ and publish only sanitised results.
 
 The documentation phase can run link, scope and coverage verification and the venv smoke check. Application test results begin when the corresponding code and environment exist.

@@ -18,6 +18,8 @@ Work proceeds after requirements and design acceptance. The [task register](TASK
 
 Keep local and permitted manual paths. Any additional runtime or release tool must pass the [open-source and cost audit](../technical/TOOLING.md#supplied-repository-decisions) and the applicable functional checks. Capture release evidence locally. [Evaluation criteria](EVALUATION.md) apply per workflow. Unresolved provider, media, finance and model decisions block only the capabilities that depend on them.
 
+For Phases 1–8, run the [applicable test types](TESTING.md#test-types-by-starting-phase) and have the owner run and sign off the [phase acceptance script](TESTING.md#owner-acceptance-scripts) before marking the phase complete.
+
 ## Requirement-to-verification coverage
 
 | Requirement IDs | Evidence owner and phase |

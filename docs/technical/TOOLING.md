@@ -26,7 +26,7 @@ Licenses were checked against upstream repository declarations or published lice
 | # | Supplied name | Eligibility and license | Project disposition |
 |---|---|---|---|
 | 1 | learn-claude-code | Open component only. MIT. [Upstream](https://github.com/shareAI-lab/learn-claude-code) | **Out of build.** Use the published examples as research. Exercise only examples with an eligible local backend if needed. |
-| 2 | karpathy-skills | Unverified. Unverified. [Upstream](https://github.com/multica-ai/andrej-karpathy-skills) | **Out of build.** Likely repository. No root license was verified. |
+| 2 | karpathy-skills | Unverified for adoption. MIT is declared in the [README](https://github.com/multica-ai/andrej-karpathy-skills#license) and [skill metadata](https://github.com/multica-ai/andrej-karpathy-skills/blob/main/skills/karpathy-guidelines/SKILL.md). No root licence file was verified. | Inspiration only for the [code-quality rules](../../AGENTS.md#code-quality). No dependency or installation. |
 | 3 | superpowers | Eligible. MIT. [Upstream](https://github.com/obra/superpowers) | **Skip for baseline.** Individual local workflow skills qualify. |
 | 4 | ponytail | Eligible. MIT. [Upstream](https://github.com/DietrichGebert/ponytail) | **Use now.** Use the pinned local instruction and review files. |
 | 5 | gstack | Open component only. MIT. [Upstream](https://github.com/garrytan/gstack) | **Out of build.** Open files. The bundled host workflow stays outside the baseline. |
@@ -82,7 +82,7 @@ Licenses were checked against upstream repository declarations or published lice
 | 50 | Celery | Eligible. BSD-3-Clause. [Upstream](https://github.com/celery/celery/blob/main/LICENSE) | Local Linux worker if concurrency or recovery justifies a broker. |
 | 51 | Tenacity | Eligible. Apache-2.0. [Upstream](https://github.com/jd/tenacity) | Local adapter retry library. |
 | 52 | LiteLLM | Eligible. MIT core. [Upstream](https://github.com/BerriAI/litellm/blob/main/LICENSE) | Local core with eligible local models. Paid providers and enterprise features excluded. |
-| 53 | Pydantic | Eligible. MIT. [Upstream](https://github.com/pydantic/pydantic) | Local schema validation. |
+| 53 | Pydantic | Eligible. MIT. [Reviewed release 2.14.4](https://pypi.org/project/pydantic/2.14.4/) | Phase 1. Strict API request and response schemas. Verify the pinned `pydantic-core` wheel and dependencies at bootstrap. |
 | 54 | E2B | Open component only. Apache-2.0 code. [Upstream](https://e2b.dev/open-source) | Hosted service excluded. A suitable self-host installation on existing hardware has not been verified. |
 | 55 | Langfuse | Eligible. MIT self-hosted core. [Upstream](https://langfuse.com/faq/all/self-hosting-langfuse) | Local structured traces first. Optional self-hosted tracing core only. |
 | 56 | GitHub hosting, Actions and push protection | Allowed exception. Closed but free hosted features. [Upstream](https://docs.github.com/en/billing/concepts/product-billing/github-actions) | **Exception under D-042.** Store the code and run tests and security checks in Actions. Actions are free on public repositories. On private ones, runs stop at the included quota when no payment method is on file. Push protection helps while the repository is public. Local checks and gitleaks remain the fallback. |
@@ -161,5 +161,17 @@ Rows 105–115 extend the historical inventory. This is the 16 December 2026 lic
 | 115 | age | Eligible. BSD-3-Clause. [Upstream](https://github.com/FiloSottile/age) | 1. Verify signed distribution or trusted hashes, recipient key custody and offline restore before private use. |
 
 **Phase 1 bootstrap.** The existing `venv/` has pip 25.3. The [pip changelog](https://pip.pypa.io/en/stable/news/) distinguishes the absolute cutoff in 26.0 from duration support in **26.1 or later**. Use `--uploaded-prior-to P7D`. [26.3](https://pypi.org/project/pip/26.3/) was released 2 November 2026 and passes the age screen. Version 26.3.1 from 10 December remains inside the window on 16 December. Manually verify the bootstrap wheel timestamp and trusted hash before upgrading the project environment. Require full seven-day elapsed time per artifact including transitive dependencies. A missing timestamp blocks that candidate. Never assume a locked file or installed pip enforces age automatically.
+
+### Testing tool eligibility
+
+Metadata checked on 21 December 2026 under [D-042](../architecture/DECISIONS.md). The listed releases are open-source candidates for free use and pass the seven-day age screen for the reviewed top-level wheels. PyPI lists Python 3.14 support for these releases. Before adoption, verify publisher provenance, hashes, exact Windows and CI wheels, transitive licence and age, and a synthetic run. Record the dependency pins after qualification. Keep hosted reporting and paid services out of the workflow.
+
+| # | Tool and reviewed release | Licence and source | Phase and adoption gate |
+|---|---|---|---|
+| 116 | Hypothesis 6.173.2, 11 Dec 2026 | MPL-2.0. [Package](https://pypi.org/project/hypothesis/6.173.2/) | 1. Local pytest properties for money, policy and replay. Confirm the exact Windows x64 wheel, retained replay evidence and reproducibility in Actions. |
+| 117 | Pandera 0.36.0, 10 Nov 2026 | MIT. [Package](https://pypi.org/project/pandera/0.36.0/) | Evaluate in Phase 1 on synthetic tabular files. Check useful row and column errors, selected back-end wheels and memory. Retain the bounded parser and explicit validators if it fails qualification. |
+| 118 | Schemathesis 4.35.3, 9 Dec 2026 | MIT. [Package](https://pypi.org/project/schemathesis/4.35.3/) | Evaluate in Phase 1 against the isolated OpenAPI app. Check schema coverage, bounded runtime and deterministic case replay. Keep generated OpenAPI checks with the existing test runner if this candidate fails. |
+| 119 | pip-audit 2.10.1, 10 Jun 2026 | Apache-2.0. [Package and licence](https://pypi.org/project/pip-audit/2.10.1/) | 1. Scan the pinned Python dependency set locally and in Actions. Confirm reproducible scope and free public advisory lookups limited to public package names and versions. |
+| 120 | Bandit 1.9.4, 25 Feb 2026 | Apache-2.0. [Package](https://pypi.org/project/bandit/1.9.4/) | Evaluate in Phase 1 for static Python security checks. Qualify the source scope and actionable findings, then run the approved ruleset locally and in Actions. |
 
 The [private discussion transcript](../transcripts/Full%20Discussion%20Transcript.html) preserves the original research context. The [production requirements](../product/PRD.md#launch-requirements) document the capabilities the chosen stack must deliver.

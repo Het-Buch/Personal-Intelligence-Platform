@@ -27,5 +27,8 @@
 ## Code quality
 
 - Read the affected code and its callers. Reuse existing components and follow the established boundaries. Keep functions focused and names descriptive. Add abstractions or dependencies only when the current requirement needs them.
+- Keep every changed line tied to the task and match the surrounding style. Flag unrelated dead code in the change notes. Remove code that your change makes unused.
+- Record assumptions in the commit or change notes. Ask the owner only when their answer would change the outcome. For work with multiple steps, write a short plan with a concrete verification check for each step.
 - Verify changes through the normal entry points with supported inputs and existing data. Preserve ownership checks and validation at trust boundaries. Keep stored state consistent across failures, retries and concurrent operations.
-- Run the relevant tests and acceptance checks. Add a focused regression test when existing coverage would miss a consequential failure. Exercise the affected flow and inspect the resulting state. Record the commands, observed outcomes and any gaps for independent review.
+- Start with a test that fails for the expected reason before fixing a bug or changing money, permission or security logic. Make it pass, run the affected tests and acceptance checks, and inspect the resulting state. Record the commands, observed outcomes and any gaps.
+- The builder commits and pushes the assigned branch on the agreed cadence. The independent reviewer reviews the pushed commits and runs the relevant tests. The builder addresses findings in new commits and pushes them for recheck. Repeat until the reviewer clears the candidate. Merge only at the owner's explicit request.

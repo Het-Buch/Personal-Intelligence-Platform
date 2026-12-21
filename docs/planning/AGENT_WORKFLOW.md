@@ -36,6 +36,8 @@ Both worktrees started from commit `3641a24`. The merge on 15 December 2026 reco
 
 ## One graph and independent reviews
 
+Review pushed commits on the assigned branch. The builder runs the initial checks, then commits and pushes on the agreed cadence. The reviewer checks the candidate independently and runs the relevant tests. Submit fixes as new commits and repeat review and execution until the reviewer clears the candidate. Merge only at the owner's explicit request.
+
 Use the same Code Review Graph version and one local index at `.code-review-graph/graph.db` in the canonical project checkout. Either tool may refresh it in sequence. For a review, agree the base and candidate commit, check that the canonical checkout is clean and at the candidate, and record the commit indexed by the graph. Let the assigned agent finish refreshing the graph before the other reads or refreshes it. Keep the candidate stable while reviews run. Separate worktrees use the canonical checkout for shared graph work after their changes are brought to the review candidate. Keep private transcripts, credentials, personal data and scratch files outside the index. Use local structural queries. [Code Review Graph upstream](https://github.com/tirth8205/code-review-graph).
 
 1. **Implementation review.** Trace changed entry points, callers and persistent state. Prioritise regressions, authorisation, boundary values, concurrency, retries, idempotency and missing coverage. Read source and run relevant deterministic and end-to-end checks where the environment is available.
