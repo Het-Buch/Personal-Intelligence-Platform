@@ -41,7 +41,7 @@ The owner settings command requires fresh authentication, the exact current revi
 | 1 | `ingest.source` | S | provider text, purpose text, rights_state text, terms_ref text?, review_due_at at?, rights_revision bigint, rev | U provider,purpose,revision. X rights_state,review_due_at. Deny revoked or unconfirmed use. |
 | 1 | `ingest.artifact` | S | source_id ref(ingest.source), object_ref handle, content_hash digest, byte_count bigint, media_type text, state text, received_at at | U object_ref. X source_id,content_hash. Identical bytes alone do not identify a financial event. |
 | 1 | `ingest.batch` | S | source_id ref(ingest.source), artifact_id ref(ingest.artifact)?, input_hash digest, actor_id ref(identity.account), domain text, schema_version text, parser_version text, preview_revision bigint, state text | X source_id,input_hash,parser_version. Artifact and source must agree. |
-| 1 | `ingest.preview_row` | S | batch_id ref(ingest.batch), row_no integer, rev, proposed jsonb, state text, reason text?, receipt_id ref(ingest.receipt)? | U batch_id,row_no,revision. X batch_id,state,row_no. Never consume the same logical row twice. |
+| 1 | `ingest.preview_row` | S | batch_id ref(ingest.batch), row_no integer, rev, proposed jsonb, state text, reason text?, receipt_id ref(ingest.receipt)? | U batch_id,row_no,revision. Partial U batch_id,row_no where receipt_id IS NOT NULL. X batch_id,state,row_no. Never consume the same logical row twice. |
 | 1 | `ingest.receipt` | S | batch_id ref(ingest.batch), preview_revision bigint, selection_hash digest, committed_count integer, job_id ref(runtime.job)?, confirmed_at at | U batch_id,preview_revision. Selected rows point to this receipt. After partial media confirmation increment the batch revision. |
 | 1 | `evidence.observation` | S | source_id ref(ingest.source), source_item text, subject_kind text, subject_key text, effective_at at, available_at at, ingested_at at, quality text, rights_revision bigint, payload jsonb, content_hash digest, prior_id ref(self)?, rev | U source_id,source_item,revision. X subject_kind,subject_key,available_at. A typed subject must be resolvable under the same scope. |
 | 1 | `runtime.schedule` | S | kind text, period_rule text, time_zone text, grant_id ref(policy.grant), enabled boolean=false, due_at at, rev | U kind,grant_id,period_rule. X due_at,id where enabled for the restricted dispatcher. Resolve next period once per schedule revision. |
@@ -53,6 +53,17 @@ The owner settings command requires fresh authentication, the exact current revi
 | 1 | `runtime.audit_event` | S | actor_kind text, actor_ref uuid?, correlation_id uuid, occurred_at at, use_case text, target_token uuid?, outcome text, reason_code text? | X correlation_id,occurred_at and X occurred_at,id. Runtime append only. Audit projections contain no input bodies. |
 
 Use one occurrence key derived from kind, logical scope, period and explicit refresh generation. Include the input and policy versions in the immutable job snapshot. A retry reuses that occurrence. Only an authorised refresh under the current head lock may advance it. The bound worker records an attempt immediately on starting work. An expired claim without a start is recoverable from the job token and count. [Claim roles and row policies](DATABASE_DESIGN.md#scheduler-access-under-forced-rls)
+
+### Phase 1 local delivery
+
+| Table | Stored states |
+|---|---|
+| `runtime.outbox` | `pending`, `released`, `delivered`, `suppressed`, `failed`, `unknown` |
+| `runtime.delivery` | `released`, `delivered`, `failed`, `unknown` |
+
+The scoped delivery runner locks one due `pending` outbox row with `FOR UPDATE SKIP LOCKED`. Recheck authority, purpose, generations and eligibility under lock. Allocate the next attempt number and a unique `attempt_key`. Insert the `released` attempt and set the outbox to `released` in the same transaction. Commit, then call the local sink with that key outside the transaction. Record the confirmed outcome on both rows. For a proven retryable failure with remaining budget, keep the attempt `failed` and return the intent to `pending` with a future due time.
+
+On restart, a `released` attempt without a recorded outcome becomes `unknown` with its intent. Look up the outcome by `attempt_key` without sending again. Close it as delivered if proved. Only positive proof of no effect and a current retry allowance permits a new attempt. Keep unresolved cases `unknown`. Phase 2 adds the external preparation, journal-blocked and quarantine paths.
 
 ## Reports, settings and actions
 

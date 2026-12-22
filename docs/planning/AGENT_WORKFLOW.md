@@ -38,13 +38,19 @@ Both worktrees started from commit `3641a24`. The merge on 15 December 2026 reco
 
 Review pushed commits on the assigned branch. The builder runs the initial checks, then commits and pushes on the agreed cadence. The reviewer checks the candidate independently and runs the relevant tests. Submit fixes as new commits and repeat review and execution until the reviewer clears the candidate. Merge only at the owner's explicit request.
 
+In each push's change notes, record one concrete simplification made using Ponytail and the test-first evidence for the change. For work that does not change application behaviour, record the checks run and why a failing application test did not apply. The reviewer records Ponytail review findings and graph evidence separately when available.
+
 Use the same Code Review Graph version and one local index at `.code-review-graph/graph.db` in the canonical project checkout. Either tool may refresh it in sequence. For a review, agree the base and candidate commit, check that the canonical checkout is clean and at the candidate, and record the commit indexed by the graph. Let the assigned agent finish refreshing the graph before the other reads or refreshes it. Keep the candidate stable while reviews run. Separate worktrees use the canonical checkout for shared graph work after their changes are brought to the review candidate. Keep private transcripts, credentials, personal data and scratch files outside the index. Use local structural queries. [Code Review Graph upstream](https://github.com/tirth8205/code-review-graph).
 
 1. **Implementation review.** Trace changed entry points, callers and persistent state. Prioritise regressions, authorisation, boundary values, concurrency, retries, idempotency and missing coverage. Read source and run relevant deterministic and end-to-end checks where the environment is available.
 2. **Requirements and user-flow review.** Read the original requirement, architecture and candidate diff independently. Challenge assumptions and whole user journeys, including load, failure, accessibility where relevant, and unnecessary complexity. Use Ponytail review and verify concrete counterexamples against source and available tests.
 3. **Reconcile.** Record each review independently against the same base and candidate before sharing findings. Use separate review files under `.work/reviews/<task>/` when saving local evidence. Each finding names the location, behaviour, impact and supporting evidence. The controller resolves disagreements from source and executed results, records unresolved items, and reruns affected checks after fixes.
 
-The index contains shared code structure. Store review judgments in the review record. The graph CLI and shared index are planned for the first application diff. The current repository can be reviewed from its Markdown sources and wireframe.
+Before the first Phase 1 push, verify the exact CLI release, licence, dependency and local cost under D-042, then install the pin in project `venv/`. Apply explicit exclusions for `private-data/`, `venv/` and `.work/` in the indexer. Verify that the resulting index omits those paths and the local transcript, using its path inventory or synthetic canaries. Confirm `.code-review-graph/` is ignored by Git. Build on the first application diff and compare an actual graph result with source. Record the candidate commit, pin, commands, exclusion evidence and usefulness in the review record, then update D-016 to Accepted or Rejected. Store review judgments outside the shared structural index.
+
+## Screen design ownership
+
+The assigned designer authors the responsive web and mobile screens in Figma using synthetic data. A separate reviewer checks them against the [PRD](../product/PRD.md), [flows](../design/FLOWS.md) and [API contracts](../technical/API_CONTRACTS.md) and records findings on the existing designs. This design work can run alongside Phase 1 and is required before implementing the corresponding screens.
 
 ## Entertainment handoff
 

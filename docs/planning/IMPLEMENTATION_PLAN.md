@@ -20,6 +20,27 @@ Keep local and permitted manual paths. Any additional runtime or release tool mu
 
 For Phases 1–8, run the [applicable test types](TESTING.md#test-types-by-starting-phase) and have the owner run and sign off the [phase acceptance script](TESTING.md#owner-acceptance-scripts) before marking the phase complete.
 
+## Delivery model
+
+**Agile (Kanban) with phase gates.** After design approval, deliver Phases 1–8 in order. Each phase ends with a working increment, passed required tests, independent review clearance and the owner's sign-off. Within a phase, use a continuous task queue with one item in progress per builder and no fixed sprints. Work in small increments with tests, a branch push, independent review and follow-up fixes. Owner feedback can change the remaining queue or a later phase. [D-049](../architecture/DECISIONS.md)
+
+Limit upfront detailed design to security, financial rules and the data model. Use requirement-to-test traceability from the V-model and risk-first ordering from Spiral. Place small changes in the current phase's queue. Record and review a decision before building a new module or changing money, permission or security rules.
+
+### Diagrams before each phase
+
+At the start of each phase, derive its sequence, state, ER and activity diagrams from the approved contracts. Keep Mermaid in the repository as the source of truth. After the source review, use draw.io for the UML visual copies. Figma is the workspace for responsive screen designs. Independent review checks the diagrams and settles any blocking contract conflicts before coding the affected phase. Reuse existing diagrams when they cover the required behaviour and failure paths. Detail later phases just before they start.
+
+| Phase | Diagram scope |
+|---|---|
+| 1 | [Foundation diagrams](../architecture/PHASE_1_UML.md) with the existing [import flow](../design/FLOWS.md#portfolio-or-statement-import) and [job lifecycle](../architecture/SYSTEM_DESIGN.md#scheduling-and-recovery). |
+| 2 | Market import, holdings and pending orders, report publication and owner alerts. |
+| 3 | Statements, reconciliation, cash summaries and allocation boundaries. |
+| 4 | Equity research and IPO assessment, owner-recorded applications, reservations and settlements. |
+| 5 | Movie collection and ranking, cinema comparisons, music discovery and playlist authority. |
+| 6 | Shopping comparisons, technology findings, career matches and approved submissions. |
+| 7 | Private authentication, same-origin browser flows, approvals, recovery and operational hardening. |
+| 8 | Isolated public portfolio, publication, rollback and approved contact flow. |
+
 ## Requirement-to-verification coverage
 
 | Requirement IDs | Evidence owner and phase |

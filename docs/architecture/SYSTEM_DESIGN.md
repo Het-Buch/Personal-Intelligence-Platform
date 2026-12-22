@@ -78,7 +78,7 @@ stateDiagram-v2
     Queued --> Running: claim and lease
     Running --> Done: result and outbox committed
     Running --> RetryWait: retryable failure or lease expired
-    RetryWait --> Queued: backoff elapsed
+    RetryWait --> Running: due retry claimed with new lease
     Running --> Failed: terminal failure
     Running --> Superseded: input revision changed
     Queued --> Cancelled: disabled or deleted
