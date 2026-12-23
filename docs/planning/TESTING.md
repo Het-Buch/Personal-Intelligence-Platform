@@ -58,6 +58,16 @@ The phase is the first runnable use of each type. Extend the same coverage as ea
 - **Packaged mobile security.** Use MobSF if a native or packaged mobile artifact exists.
 - **Performance and recovery.** Measure timing, memory, schedule lag, queue age, and data size on the actual laptop with expected data. Verify backup restore and migration recovery before trusting a private dataset to the system. Add sustained-load tests when real service or worker thresholds are at risk. Freeze [pilot thresholds](EVALUATION.md#laptop-trial) before the first measured run.
 
+## Slow and interrupted connections
+
+Use a repeatable browser profile of 400 kb/s down, 150 kb/s up and 400 ms round-trip latency at a 390 px viewport. Test a cold visit and repeat visit, then interrupt connectivity for ten seconds during a read and during an applicable submission. Record the request timing and bytes, first usable content, visible state and actual server-side effect count. The initial cold-load target is five seconds for core navigation and readable content under this profile. Measure optional assets separately.
+
+| Surface | When | Required result |
+|---|---|---|
+| Local app and external providers | Phase 1 synthetic boundary checks, then the real local flow in Phase 2 | Disable internet access while keeping loopback reachable. Local routes, imports and stored reports continue. Sluggish adapters time out within their budget. Stale or unavailable inputs remain clearly dated and cannot produce an actionable result. |
+| Private web/PWA | First screen, then Phase 7 release | Main navigation remains usable while optional assets load. Dropped reads show an explicit connection state. A dropped mutation acknowledges no success without a receipt. After reconnect and re-authentication where required, replay or receipt lookup yields at most one effect. Verify private data is absent from persistent browser storage. |
+| Public portfolio | Phase 8 release | Projects, profile and contact details remain readable while optional images, fonts and scripts are slow or unavailable. An enabled contact form preserves in-page input after a drop, shows what is known and reconciles a retry without duplicate submission. Test cold and repeat loads. |
+
 ## Release checks for tool eligibility
 
 Record the license and edition of each pinned addition, required services and tested local execution. Run the baseline without paid endpoints or trial credentials. Record the scope and outcome of applicable [launch requirements](../product/PRD.md#launch-requirements) for the private app and public portfolio separately.
@@ -173,7 +183,7 @@ Phase 1 delivers the test targets below in `tests/acceptance/test_phase1_owner.p
 
 ## How a change is accepted
 
-The controller selects required checks before building. The builder records what changed and runs local checks. An independent reviewer checks the actual diff or design against the requirement, follows affected paths, and challenges important assumptions. The reviewer can use Ponytail and, when code exists, code-review-graph for structural context. Tool output is corroborated by reading source and running the correct checks.
+The controller selects required checks before building. The builder records what changed, runs local checks and completes the [three audit passes before pushing](AGENT_WORKFLOW.md#before-every-github-push). An independent reviewer checks the actual diff or design against the requirement, follows affected paths, and challenges important assumptions. The reviewer can use Ponytail and, when code exists, code-review-graph for structural context. Tool output is corroborated by reading source and running the correct checks.
 
 For a release, retain the version, command or workflow, fixture version, environment, actual result, and relevant state samples. Record failed or unexecuted checks and explain their impact before a release decision. Approve release only when required evidence and owner sign-off are available. Keep temporary reports and private artifacts under .work/ and publish only sanitised results.
 

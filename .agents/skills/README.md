@@ -6,6 +6,8 @@ Codex discovers skills in `.agents/skills/`. Claude Code discovers skills in `.c
 |---|---|---|
 | Ponytail | [ponytail](../../.claude/skills/ponytail/SKILL.md) | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/5cc61361772831d090f2f4c37129580d3be692ff) |
 | Ponytail review | [ponytail-review](../../.claude/skills/ponytail-review/SKILL.md) | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/5cc61361772831d090f2f4c37129580d3be692ff) |
+| Ponytail audit | [ponytail-audit](../../.claude/skills/ponytail-audit/SKILL.md) | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/5cc61361772831d090f2f4c37129580d3be692ff) |
+| Cloudflare defensive review | [Pre-push workflow](../../docs/planning/AGENT_WORKFLOW.md#before-every-github-push) | [Cloudflare security-audit skill](https://github.com/cloudflare/security-audit-skill/blob/ff8913ca900023b4b50b7d0db54fb9c321d7d29f/skills/security-audit/DIFF-REVIEW.md#inside-an-existing-reviewer) |
 | Frontend design | [frontend-design](../../.claude/skills/frontend-design/SKILL.md) | [anthropics/skills](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0) |
 | Skill discovery | [find-skills](../../.claude/skills/find-skills/SKILL.md) with project-local, interactive installation guidance | [vercel-labs/skills](https://github.com/vercel-labs/skills/tree/5a6667828c196eb777dd1dc55189464b6f08a333) |
 | Design interview | [grill-me](../../.claude/skills/grill-me/SKILL.md) and [grilling](../../.claude/skills/grilling/SKILL.md) | [mattpocock/skills](https://github.com/mattpocock/skills/tree/dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf) |

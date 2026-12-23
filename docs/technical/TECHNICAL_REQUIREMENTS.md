@@ -60,6 +60,14 @@ Map CAP and consistency to a real boundary. Access, permission changes, ledger w
 | Replication, partitioning and sharding | Choose replication for a defined availability or public read-capacity need. A read-only replica serves public and shared catalogue data. Private scope binding and reads use the primary. Consider partitioning or sharding after indexing and capacity measurements show the next bottleneck. |
 | Kafka, pub/sub and microservices | Consider a broker for independently consumed events with replay, fan-out or throughput needs. Split services when a measured scaling, isolation or release requirement warrants a separate deployment. |
 
+### Slow connections and disconnects
+
+- **Private app.** The authorized local API, local imports and stored reports remain usable when the internet is unavailable and the local service is reachable. Bound external requests and show the date and availability of the last validated evidence. Withhold recommendations that require fresh inputs. Keep critical navigation and readable text ahead of charts, fonts, artwork and other optional assets.
+- **Private client disconnect.** If the browser loses its authorised origin, show a disconnected state and the outcome of any pending write if known. Retain an unsent draft in the open page only, subject to session and privacy controls. On reconnection, recheck the session, permission and revision, then resolve pending mutations through the original intent or receipt. Clear private state upon expiry or logout. Keep private data and credentials out of persistent browser caches and background write queues.
+- **Public portfolio.** Deliver core text, navigation and contact information in HTML, compress images and defer optional media, fonts and animation. A contact submission, if enabled, preserves the draft in the open page during an interruption and confirms receipt only after an acknowledged response. Reconcile an uncertain submission with the same request identity. Keep any public caching separate from the private application.
+
+Use the [connection test profile](../planning/TESTING.md#slow-and-interrupted-connections). Apply the browser checks when the first screen lands and rerun them on both release surfaces.
+
 ## Security and verification
 
 The [security and recovery design](SECURITY.md) specifies the threat model, trusted scope binding, authentication, external-effect gates, dependency controls, incident response and restore protocol. Apply the [evaluation gates](../planning/EVALUATION.md) to every affected release. The [threat register](SECURITY.md#trust-boundaries-and-threats) maps assets to controls, tests and phases.

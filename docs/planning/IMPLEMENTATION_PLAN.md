@@ -20,6 +20,8 @@ Keep local and permitted manual paths. Any additional runtime or release tool mu
 
 For Phases 1–8, run the [applicable test types](TESTING.md#test-types-by-starting-phase) and have the owner run and sign off the [phase acceptance script](TESTING.md#owner-acceptance-scripts) before marking the phase complete.
 
+Run the [weak-network checks](TESTING.md#slow-and-interrupted-connections) on the local foundation, first private screen, Phase 7 private release and Phase 8 public portfolio. Include connectivity recovery in phase evidence.
+
 ## Delivery model
 
 **Agile (Kanban) with phase gates.** After design approval, deliver Phases 1–8 in order. Each phase ends with a working increment, passed required tests, independent review clearance and the owner's sign-off. Within a phase, use a continuous task queue with one item in progress per builder and no fixed sprints. Work in small increments with tests, a branch push, independent review and follow-up fixes. Owner feedback can change the remaining queue or a later phase. [D-049](../architecture/DECISIONS.md)

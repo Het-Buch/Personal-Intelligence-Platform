@@ -36,7 +36,7 @@ Both worktrees started from commit `3641a24`. The merge on 15 December 2026 reco
 
 ## One graph and independent reviews
 
-Review pushed commits on the assigned branch. The builder runs the initial checks, then commits and pushes on the agreed cadence. The reviewer checks the candidate independently and runs the relevant tests. Submit fixes as new commits and repeat review and execution until the reviewer clears the candidate. Merge only at the owner's explicit request.
+The builder runs local checks, commits, and follows the [pre-push audit](#before-every-github-push) on the agreed cadence. The independent reviewer checks the pushed candidate and runs the relevant tests. Submit fixes as new commits and repeat review and execution until the reviewer clears the candidate. Merge only at the owner's explicit request.
 
 In each push's change notes, record one concrete simplification made using Ponytail and the test-first evidence for the change. For work that does not change application behaviour, record the checks run and why a failing application test did not apply. The reviewer records Ponytail review findings and graph evidence separately when available.
 
@@ -47,6 +47,16 @@ Use the same Code Review Graph version and one local index at `.code-review-grap
 3. **Reconcile.** Record each review independently against the same base and candidate before sharing findings. Use separate review files under `.work/reviews/<task>/` when saving local evidence. Each finding names the location, behaviour, impact and supporting evidence. The controller resolves disagreements from source and executed results, records unresolved items, and reruns affected checks after fixes.
 
 Before the first Phase 1 push, verify the exact CLI release, licence, dependency and local cost under D-042, then install the pin in project `venv/`. Apply explicit exclusions for `private-data/`, `venv/` and `.work/` in the indexer. Verify that the resulting index omits those paths and the local transcript, using its path inventory or synthetic canaries. Confirm `.code-review-graph/` is ignored by Git. Build on the first application diff and compare an actual graph result with source. Record the candidate commit, pin, commands, exclusion evidence and usefulness in the review record, then update D-016 to Accepted or Rejected. Store review judgments outside the shared structural index.
+
+## Before every GitHub push
+
+Identify the current remote tip and the exact local head for each branch being pushed. Review the full outgoing range, including any unpushed commits. For a new branch review from its verified fork point, or from the root on the first publication. For a tag, check its target and annotation and review any history it publishes. Run these three passes in order on the same candidate.
+
+1. **Ponytail review.** Read the change, every caller of changed code, its callees, affected entry points and tests. Check imports, route registration and scheduled or configuration-driven entry points as applicable. Use search or the qualified graph to find callers and confirm the results in source. For documentation, trace incoming references and the related contracts.
+2. **Ponytail audit.** Map the repository, then trace affected and high-risk paths through adjacent modules. Look for hidden bugs, repeated work, unnecessary allocations, slow queries, excess dependencies and missing failure coverage. Confirm a correctness finding from source or a focused test. Measure significant performance claims at the intended workload. Record the coverage and remaining gaps.
+3. **Cloudflare security review.** Apply the [read-only review method](https://github.com/cloudflare/security-audit-skill/blob/ff8913ca900023b4b50b7d0db54fb9c321d7d29f/skills/security-audit/DIFF-REVIEW.md#inside-an-existing-reviewer) to the outgoing source and [project threat model](../technical/SECURITY.md#trust-boundaries-and-threats). Trace changed inputs to sensitive operations and compare checks across routes, workers, and retry paths. Check scope, permissions and RLS, secrets, file and network boundaries, dependencies and CI configuration as applicable. Distinguish verified control failures from hardening suggestions and unresolved findings. Use the existing local defensive checks and keep detailed findings private.
+
+Save the base, head, inspected paths, disposition of each pass and applicable test commands and outcomes in `.work/reviews/`. For documentation-only changes assess security and workflow consequences and record which application checks have no target. Resolve blocking findings and rerun affected checks against the final head. Hold the push if a required check is blocked or a blocking finding remains. The cadence applies once the candidate clears this gate. See [D-050](../architecture/DECISIONS.md).
 
 ## Screen design ownership
 
