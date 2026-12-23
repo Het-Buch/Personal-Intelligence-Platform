@@ -34,6 +34,8 @@ Every row below defines one table. The first number is its introduction phase. T
 
 The owner settings command requires fresh authentication, the exact current revision and a matching owner. Reject drift from D-035. A lower personal limit can only tighten the ceiling. Revoke affected approvals, increment the allocation revision and audit changes atomically. The general worker can read its bound owner's settings but cannot insert, update or delete them. Cash calculations record the exact settings revision and values they used. The proposed defaults for reserves and expiry are inert until confirmed.
 
+The [local enrolment flow](SECURITY.md#account-enrolment-and-mailbox-admission) stages the pending factor in the protected setup state. Under the restricted activation routine, consume setup authority, bind the verified factor and its first accepted `last_step`, and make the account eligible for sign-in in one transaction. A pending factor grants no account access, membership, session or scope binding. Remove an abandoned staged secret and keep the previously enrolled factor usable during an authorised replacement unless recovery has already revoked it.
+
 ## Imports, evidence and jobs
 
 | Phase | Table | Set | Additional columns and types | Keys, indexes and checks |

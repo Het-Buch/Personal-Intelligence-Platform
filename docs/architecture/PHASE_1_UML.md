@@ -212,7 +212,7 @@ stateDiagram-v2
     Revoked --> [*]
 ```
 
-Failed factor attempts keep the challenge open only within the allowed attempt and time limits. Authorised activity advances the 30-minute idle window within the 12-hour absolute limit. Rotation revokes the former handle and issues a separate session. Logout, recovery, membership removal and account disable also revoke sessions. Privileged commands require fresh two-factor verification within five minutes. [Session manager](../technical/SECURITY.md#session-manager-and-token-boundaries)
+Failed factor attempts keep the challenge open only within the allowed attempt and time limits. This diagram starts with an active account that has already completed [private enrolment and authenticator proof](../technical/SECURITY.md#account-enrolment-and-mailbox-admission). Authorised activity advances the 30-minute idle window within the 12-hour absolute limit. Rotation revokes the former handle and issues a separate session. Logout, recovery, membership removal and account disable also revoke sessions. Privileged commands require fresh two-factor verification within five minutes. [Session manager](../technical/SECURITY.md#session-manager-and-token-boundaries)
 
 ### Import batch lifecycle
 

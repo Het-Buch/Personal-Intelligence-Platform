@@ -10,7 +10,7 @@ Project history is in the [discussion transcript](../transcripts/Full%20Discussi
 
 | ID | Requirement | Acceptance |
 |---|---|---|
-| CORE-01 | Private access, ownership checks, and domain permissions | A signed-in account can read and change only authorised records, including when it supplies a different resource ID. Workers apply the same scope. |
+| CORE-01 | Private access, ownership checks, and domain permissions | Activate each account only after approved private enrolment, proof of control of its eligible mailbox, and successful authenticator setup using a fresh QR. Reject disposable email addresses. Sign-in requires a password and a second factor. A signed-in account can read and change only authorised records, including when it supplies a different resource ID. Workers apply the same scope. [Enrolment rules](../technical/SECURITY.md#account-enrolment-and-mailbox-admission). |
 | CORE-02 | Safe import and evidence | Imports can be previewed, corrected, and repeated. Each committed result retains source, source time, ingestion time, and freshness. An ambiguous item enters review with its reason. |
 | CORE-03 | Decision records and outcomes | Record recommendation, evidence, alternatives, uncertainty, rule version, action status, and observed outcome where available. Corrections create new records with a link to the former result. |
 | CORE-04 | Controlled actions | Tool permissions and approval rules apply to the exact action and target. Trades and IPO applications are executed by the owner. Email to anyone other than the owner, purchases, submitting job applications, and deleting source files require explicit approval. The provider and intended use must also be eligible under D-042. The owner can stop new agent actions. |
