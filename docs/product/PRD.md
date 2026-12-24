@@ -40,6 +40,8 @@ Project history is in the [discussion transcript](../transcripts/Full%20Discussi
 
 Mutual funds remain a future investment addition. US equities, fractional shares and foreign currency are outside the agreed scope. Research and publications are outside the agreed product scope. ETF opportunity coverage needs a decision because the portfolio may include existing funds even if the opportunity scanner is initially equity-only.
 
+Funds and Savings, Insurance, Loans, Trips and optional section-specific feedback are [proposed additions under D-053](../planning/PROPOSED_MODULES.md#scope-phases-and-proposed-api-additions). Keep the active requirements above as the baseline until scope is approved.
+
 ## Proposed expense rules
 
 The following rules are proposed for the expense phase. See the [technical contract](../technical/TECHNICAL_REQUIREMENTS.md#proposed-expense-contract) for matching rules and the formula.

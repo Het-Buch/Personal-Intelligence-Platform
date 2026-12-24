@@ -92,3 +92,5 @@ All nine flows require a live, purpose-specific grant, scoped read interface, ef
 | Career → Expenses → Finance | Only owner-confirmed, independently evidenced income changes may affect a recalculated summary | Neither a job listing nor a job offer can increase investable cash directly. |
 
 Version request/response schemas, rule inputs, adapters and hook payloads independently of implementation versions. Add compatible fields without changing meaning. Plan incompatibilities with an explicit new contract, migration, deprecation and tested replay.
+
+The [D-053 module proposal](../planning/PROPOSED_MODULES.md#scope-phases-and-proposed-api-additions) drafts new route families and [four separate sharing grants](../planning/PROPOSED_MODULES.md#permissions-data-and-freshness). They remain outside the active API and projection list until approved.

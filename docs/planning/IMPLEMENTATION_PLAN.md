@@ -22,6 +22,8 @@ For Phases 1–8, run the [applicable test types](TESTING.md#test-types-by-start
 
 Run the [weak-network checks](TESTING.md#slow-and-interrupted-connections) on the local foundation, first private screen, Phase 7 private release and Phase 8 public portfolio. Include connectivity recovery in phase evidence.
 
+The [D-053 proposal](PROPOSED_MODULES.md#scope-phases-and-proposed-api-additions) places the three finance record flows in Phase 3, their comparisons in Phase 4 and Trips late in Phase 5. Add them to the phase exits only after the owner accepts the proposed scope. Phase 1 retains its separate approval gate.
+
 ## Delivery model
 
 **Agile (Kanban) with phase gates.** After design approval, deliver Phases 1–8 in order. Each phase ends with a working increment, passed required tests, independent review clearance and the owner's sign-off. Within a phase, use a continuous task queue with one item in progress per builder and no fixed sprints. Work in small increments with tests, a branch push, independent review and follow-up fixes. Owner feedback can change the remaining queue or a later phase. [D-049](../architecture/DECISIONS.md)

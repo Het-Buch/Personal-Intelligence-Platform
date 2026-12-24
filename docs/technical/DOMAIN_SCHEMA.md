@@ -21,7 +21,7 @@ Add this restricted identity table only after [the Phase 7 access gate](SECURITY
 
 | Phase | Table | Set | Additional columns and types | Keys, indexes and checks |
 |---|---|---|---|---|
-| 7 | `identity.webauthn_credential` | I | account_id ref(identity.account), credential_id bytea, public_key bytea, rp_id text, purpose text, display_label text, backup_eligible boolean, sign_count bigint, enrolled_at at, last_used_at at?, revoked_at at?, rev | U credential_id. X account_id,purpose where active. Allow `web_sign_in` or `linked_phone`. For a phone credential require `backup_eligible=false` and separately verify device binding on the supported phone. Counters may be zero and are one signal only. Check RP, purpose, current account generation and revocation before each assertion. Restrict access to identity routines. |
+| 7 | `identity.webauthn_credential` | I | account_id ref(identity.account), credential_id bytea, public_key bytea, rp_id text, purpose text, display_label text, backup_eligible boolean, sign_count bigint, enrolled_at at, last_used_at at?, revoked_at at?, rev | U credential_id. X account_id,purpose where active. Allow `web_sign_in` or `linked_phone`. Record backup eligibility as evidence. The supported method must separately prove possession of the linked phone and OS user verification. Specify its binding state and verification contract before rolling out the migration. Counters may be zero and are one signal only. Check RP, purpose, current account generation and revocation before each assertion. Restrict access to identity routines. |
 
 ## Expenses and cash
 
