@@ -6,6 +6,10 @@
 
 The private workspace presents short, evidence-backed decisions alongside each module’s records. It must explain an outcome in terms the owner can act on, including a clear reason when a recommendation is held back. The first slice can be validated through a local report and normal application entry points during implementation. The descriptions below establish the eventual screen behaviour before visual design or coding.
 
+## Visual reference
+
+Use the [Personal Intelligence Platform Figma file](https://www.figma.com/design/VdpcccgK8ubLnm0v4RUZnU) for the web and phone-app designs. The approved mark is the pocket with a shopping tag, ticket and stock chart. Use the approved near-black `#1B1B1B` and marigold `#FFB42B` theme in both light and dark modes. See the [screen review](../planning/DESIGN_ACCEPTANCE.md#screen-review-on-24-december-2026) for the remaining sign-in screen conditions.
+
 ## Private application structure
 
 | View | What the owner needs to see or do |
@@ -21,7 +25,8 @@ The private workspace presents short, evidence-backed decisions alongside each m
 
 ## Important screen states
 
-- **Onboarding.** Create the owner’s session and invite-only access where enabled. Ask for the smallest amount of data needed for the chosen module. Let the owner enter holdings manually or preview a supported file.
+- **Onboarding.** The first owner enrols locally. Setup shows a fresh authenticator QR, verifies its first code and shows recovery codes once. The later invitation screen distinguishes opening an invite from verifying mailbox control. Let the owner enter holdings manually or preview a supported file after sign-in.
+- **Sign-in and sensitive actions.** The first web UI uses password and authenticator code. Show Use a passkey and phone linking only after the later access gate. For web step-up, reuse the code screen if fresh password proof exists and show password plus code otherwise. On the phone app, ask permission before using the device lock. Use the linked phone's verification for sensitive actions. [Authentication rules](../technical/SECURITY.md#later-web-and-phone-authentication).
 - **Import preview.** Identify new, duplicate, conflicting and invalid rows. Show what would change before confirmation. On validation failure, retain the user's work and point to the problem. A repeat submission displays the existing import outcome.
 - **Evidence and freshness.** Show source, timestamp, delay and affected outputs. Display old values as historical when useful. Suppress actions that depend on fresh evidence. Show a manual refresh or import option where supported.
 - **Approval.** Identify the exact action, integration, target, scope, effect, and expiry. Changes to the action require a fresh decision. Distinguish an approval waiting for execution from a completed action.

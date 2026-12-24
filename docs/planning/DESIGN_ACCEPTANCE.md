@@ -105,6 +105,25 @@ The design candidate builds on the merged decision record at `207ae5e`. Phase 0 
 | WEB-01 and D-042 | Choose eligible hosting separately and approve content, asset rights and contact data handling. | Keep public portfolio at the design stage with an isolated publication boundary. |
 | D-048 | Decide the music source, first screen, inbox and hosting exceptions, repository visibility and WSL separately. | Existing exceptions remain narrow. No inbox access, public deployment, unapproved installations or assumed trade limits. |
 
+## Screen review on 24 December 2026
+
+The [Figma revision](https://www.figma.com/design/VdpcccgK8ubLnm0v4RUZnU) contains 106 screen designs and 790 variants. The review covered the nine new screens and 15 changed screens in the designer's handoff. It checked screen content, layout and written rules using Figma metadata and focused previews. The rating scale, automation-stop wording, long-loss check and IPO estimate pass the recheck. The updated Contact screen identifies its privacy link.
+
+| Item | Review verdict |
+|---|---|
+| Pocket icon | Approved for design. Checked the approved artwork in the sign-in and app frames. |
+| Black and marigold theme | Approved for design. The palette remains consistent in the reviewed light and dark surfaces. |
+| Screens | Approval pending the corrections below and the owner's final review. |
+
+- **Invite someone and Register.** Opening an emailed link cannot verify control of the authorised mailbox. Show the pending verification or refusal state before enrolment. **Temporary email refused** should explain the allowlist and verified-mailbox checks without claiming it can detect forwarding or predict from a username whether an address is disposable. [Mailbox admission](../technical/SECURITY.md#account-enrolment-and-mailbox-admission).
+- **Web Sign in, Link your phone and sensitive-action prompts.** Show the fallback from a passkey-only web session to fresh password plus authenticator code. Pairing must show or explicitly route through fresh laptop verification before granting a phone credential. Keep the existing permission choice and phone confirmation. [Authentication and browser](../technical/SECURITY.md#authentication-and-browser) · [Later authentication](../technical/SECURITY.md#later-web-and-phone-authentication).
+- **Save your recovery codes.** The eight-character examples need to demonstrate the final format for codes with at least 64 random bits each. Preserve the ten-code layout and one-time display. [Authentication and browser](../technical/SECURITY.md#authentication-and-browser).
+- **Record an application.** Saving a confirmed result reconciles the outstanding block, debit and any release. The safe-to-invest total can stay the same when a full allotment replaces the block with an equal debit. The screen promises that it will change. [Financial flow](../design/FLOWS.md#expenses-to-investable-cash).
+
+Findings 26–28 on the earlier enrolment design are addressed in [D-052](../architecture/DECISIONS.md), the [allowlist and enrolment contract](../technical/SECURITY.md#account-enrolment-and-mailbox-admission) and the new [first-owner setup sequence](../architecture/PHASE_1_UML.md#first-owner-enrolment-on-the-laptop). The four additional authentication and file cases are in the [test plan](TESTING.md#required-boundary-cases). All checks here are design evidence. Runtime tests begin after implementation is authorised.
+
+**Owner approval remains pending.** On 24 December 2026 the owner asked for review and document updates while they complete their own review, and said “don't start building Phase 1 until I say yes.” T-002, T-004 and T-013 remain pending. The scope approved for this handoff is documentation and a read-only Figma review.
+
 ## First slice handoff
 
 1. Review the architecture, database and API contract together, including the least-privilege role matrix, local job lifecycle and recovery boundaries.

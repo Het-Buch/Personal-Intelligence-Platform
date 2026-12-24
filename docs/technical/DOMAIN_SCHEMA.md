@@ -8,12 +8,20 @@ This dictionary specifies one proposed physical table for each later-phase entit
 
 ## Column and relationship conventions
 
-- Every table has `id uuid PRIMARY KEY` and `created_at timestamptz NOT NULL DEFAULT now()`. A row marked **S** also has `owner_id uuid NOT NULL`, `workspace_id uuid NOT NULL`, the workspace foreign key, and `UNIQUE(owner_id, workspace_id, id)`. A row marked **C** is a public reference. **P** belongs to the separate public deployment.
+- Every table has `id uuid PRIMARY KEY` and `created_at timestamptz NOT NULL DEFAULT now()`. A row marked **S** also has `owner_id uuid NOT NULL`, `workspace_id uuid NOT NULL`, the workspace foreign key, and `UNIQUE(owner_id, workspace_id, id)`. **I** is restricted identity infrastructure. A row marked **C** is a public reference. **P** belongs to the separate public deployment.
 - A column ending in `?` is nullable. All other columns are required. `rev` means `revision bigint` starting at 1. `decimal_amount` is finite `numeric(20,4)` with an explicit ISO currency and a currency-aware scale check. `money` is signed finite `numeric(20,2)` INR. `price`, `at`, `digest` and `handle` use the [foundation definitions](FOUNDATION_SCHEMA.md#reading-the-tables).
 - `ref(table)` is a UUID foreign key. `self` refers to the table declaring it. An S-to-S foreign key carries both scope columns. The usage-attempt budget link is the sole cross-workspace exception in this dictionary. It carries `(owner_id, budget_id)` and references a unique `(owner_id, id)` on `model.usage_budget`. Only the budget service can use the cross-workspace owner projection. S-to-C, S-to-I and S-to-R references use the target identity key and the applicable verified actor or purpose checks. P-table foreign keys stay in the separately deployed store.
 - A required FK resolves to exactly one parent. A nullable FK resolves to zero or one. A parent can have zero or more children unless the FK is unique on the child side. Scope-first uniqueness and indexed referencing tuples follow the foundation contract. `U` denotes a unique key or partial unique index. `X` denotes an access index. Where the design says “U scope”, the key consists of the scope columns and any named suffix.
 - Every private lookup applies role grants and forced RLS. Use explicit checked commands for same-parent checks, financial aggregates, current heads and state transitions. Reject a mismatched typed parent inside the same write transaction. Store bounded JSON for versioned rule snapshots or source payloads. Keep identity, scope, money and join keys as typed columns.
 - An erasable output uses the privacy deletion workflow and invalidates dependent state. Restrict parent deletion by default. A permitted purge may remove approved disposable children in an explicit transaction. Preserve stable canonical identifiers when versioned evidence changes.
+
+## Later authentication storage
+
+Add this restricted identity table only after [the Phase 7 access gate](SECURITY.md#later-web-and-phone-authentication) is approved. It is separate from `identity.factor`, which owns TOTP and recovery codes. Reuse protected challenge infrastructure with distinct one-use purposes. The later migration must preserve proof type and time in restricted session or action-proof state so a web passkey session cannot satisfy a password-and-TOTP gate. Require a credential reference for every linked-phone session and its user-verification challenges. Credential revocation atomically invalidates those sessions and pending challenges.
+
+| Phase | Table | Set | Additional columns and types | Keys, indexes and checks |
+|---|---|---|---|---|
+| 7 | `identity.webauthn_credential` | I | account_id ref(identity.account), credential_id bytea, public_key bytea, rp_id text, purpose text, display_label text, backup_eligible boolean, sign_count bigint, enrolled_at at, last_used_at at?, revoked_at at?, rev | U credential_id. X account_id,purpose where active. Allow `web_sign_in` or `linked_phone`. For a phone credential require `backup_eligible=false` and separately verify device binding on the supported phone. Counters may be zero and are one signal only. Check RP, purpose, current account generation and revocation before each assertion. Restrict access to identity routines. |
 
 ## Expenses and cash
 

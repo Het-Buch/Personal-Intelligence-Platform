@@ -4,6 +4,39 @@ These diagrams describe the synthetic local foundation and the platform’s use 
 
 ## Sequence diagrams
 
+### First-owner enrolment on the laptop
+
+```mermaid
+sequenceDiagram
+    actor Owner
+    participant Setup as Local setup operator flow
+    participant Secrets as Protected secret store
+    participant Identity as Restricted identity store
+    Owner->>Setup: Present setup secret, approved mailbox proof and chosen password
+    Setup->>Identity: Check local authority, mailbox policy, unused setup and rate limits
+    alt Setup closed, mailbox unverified or input refused
+        Setup-->>Owner: Safe refusal. Create no account or factor
+    else Eligible setup
+        Setup->>Secrets: Stage fresh TOTP secret bound to this setup attempt
+        Setup-->>Owner: Display credential QR in the protected setup flow
+        opt Owner requests a new QR
+            Setup->>Secrets: Invalidate prior attempt and stage a fresh secret
+            Setup-->>Owner: Display fresh QR. Preserve retry limits
+        end
+        Owner->>Setup: Confirm with first authenticator code
+        Setup->>Secrets: Resolve the staged secret for this attempt only
+        Setup->>Identity: Recheck attempt, expiry and limits. Verify the code and unused time step
+        alt Invalid, replaced, expired or already used
+            Setup-->>Owner: Refuse activation. Expire or retry within limits
+        else Valid proof
+            Setup->>Identity: Atomically close setup, activate owner, bind factor, consume step and save recovery hashes
+            Setup-->>Owner: Show recovery codes once. Continue to ordinary sign-in
+        end
+    end
+```
+
+Persist aggregate failure limits through restarts. Remove abandoned staged secrets. The local setup flow returns no app session and sends no email. Test with isolated synthetic setup fixtures. [Enrolment contract](../technical/SECURITY.md#account-enrolment-and-mailbox-admission) · [Boundary cases](../planning/TESTING.md#required-boundary-cases)
+
 ### Sign-in, TOTP and scoped transaction
 
 ```mermaid
