@@ -1,0 +1,138 @@
+from ctypes.util import dllist, find_library
+from functools import cache
+from hashlib import file_digest
+import json
+import os
+from pathlib import Path
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MIN_SERVER_VERSION = 170012
+LOCAL_HOST = "127.0.0.1"
+SYNTHETIC_DATABASE = "pip_phase1_synthetic"
+API_ROLE = "pip_api"
+MIGRATION_ROLE = "pip_migrator"
+TEST_PORTS = {3000, 5000, 8000, 8080, 5432}
+
+
+class DatabaseVersionError(RuntimeError):
+    """The connected PostgreSQL server is outside the qualified series."""
+
+
+def require_server_version(version: int) -> None:
+    if not MIN_SERVER_VERSION <= version < 180000:
+        raise DatabaseVersionError(
+            f"PostgreSQL 17.12 or newer in the 17 series is required. "
+            f"Connected server_version_num: {version}."
+        )
+
+
+@cache
+def load_driver():
+    """Load the checked workspace client in a fresh process before database work."""
+    if "psycopg" in sys.modules:
+        raise RuntimeError("Psycopg was loaded before the workspace libpq check.")
+
+    pins = json.loads((ROOT / "tools/phase1-runtime.json").read_text(encoding="utf-8"))
+    pin = pins["postgresql"]
+    relative = "pgsql/bin/libpq.dll"
+    library = ROOT / ".work/phase1-runtime" / f"postgresql-{pin['version']}" / relative
+    if not library.is_file():
+        raise RuntimeError("Run tools/bootstrap-phase1.ps1 to provision the checked libpq.")
+    with library.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != pin["files"][relative].lower():
+            raise RuntimeError("The workspace libpq hash does not match its runtime pin.")
+
+    previous_path = os.environ.get("PATH")
+    previous_impl = os.environ.get("PSYCOPG_IMPL")
+    os.environ["PATH"] = str(library.parent)
+    os.environ["PSYCOPG_IMPL"] = "python"
+    try:
+        with os.add_dll_directory(library.parent):
+            located = find_library("libpq.dll")
+            if not located or Path(located).resolve() != library.resolve():
+                raise RuntimeError("Psycopg did not resolve the pinned workspace libpq.")
+            import psycopg
+    finally:
+        for key, value in (("PATH", previous_path), ("PSYCOPG_IMPL", previous_impl)):
+            if value is None:
+                del os.environ[key]
+            else:
+                os.environ[key] = value
+
+    loaded_paths = {
+        Path(name).resolve() for name in dllist() if Path(name).name.lower() == "libpq.dll"
+    }
+    if (
+        loaded_paths != {library.resolve()}
+        or psycopg.pq.__impl__ != "python"
+        or psycopg.pq.version() != pin["version_num"]
+    ):
+        raise RuntimeError("Psycopg loaded an unqualified implementation or libpq version.")
+    return psycopg, library
+
+
+def driver_summary() -> str:
+    driver, library = load_driver()
+    pq = driver.pq
+    version = pq.version()
+    return (
+        f"Psycopg {pq.__impl__}, libpq {version // 10000}.{version % 10000} "
+        f"from {library.relative_to(ROOT).as_posix()}"
+    )
+
+
+def create_database_engine(*, migration: bool = False):
+    """Open checked synthetic connections with separate API and migration credentials."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    driver, _ = load_driver()
+    port = int(os.environ.get("PIP_PHASE1_DB_PORT", "8080"))
+    if port not in TEST_PORTS:
+        raise ValueError("Use a permitted local PostgreSQL test port.")
+    role = MIGRATION_ROLE if migration else API_ROLE
+    password_key = "PIP_PHASE1_MIGRATION_PASSWORD" if migration else "PIP_PHASE1_DB_PASSWORD"
+    password = os.environ.get(password_key)
+    if not password:
+        raise ValueError(f"Set {password_key} for the disposable local database.")
+
+    def connect():
+        connection = driver.connect(
+            host=LOCAL_HOST,
+            hostaddr=LOCAL_HOST,
+            port=port,
+            dbname=SYNTHETIC_DATABASE,
+            user=role,
+            password=password,
+            connect_timeout=5,
+            sslmode="disable",
+            gssencmode="disable",
+            options="-c row_security=on",
+        )
+        try:
+            require_server_version(connection.info.server_version)
+            verdict = connection.execute(
+                """
+                SELECT current_user = %s AND session_user = %s
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.pg_roles
+                    WHERE (rolsuper OR rolbypassrls) AND
+                          (rolname = session_user OR pg_catalog.pg_has_role(session_user, oid, 'MEMBER'))
+                )
+                """,
+                (role, role),
+            ).fetchone()
+            if verdict != (True,):
+                raise RuntimeError("Database login must match its assigned role and have no SUPERUSER or BYPASSRLS access.")
+            connection.rollback()
+        except BaseException:
+            connection.close()
+            raise
+        return connection
+
+    return create_engine(
+        "postgresql+psycopg://", creator=connect, poolclass=NullPool, hide_parameters=True
+    )
