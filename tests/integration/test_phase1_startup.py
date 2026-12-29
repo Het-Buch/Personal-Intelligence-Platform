@@ -43,6 +43,8 @@ def health(host=None):
     try:
         client_http.request("GET", "/v1/health", headers=headers)
         response = client_http.getresponse()
+        if response.status in (200, 503):
+            assert response.getheader("Cache-Control") == "no-store"
         return response.status, response.read()
     finally:
         client_http.close()
@@ -201,6 +203,10 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path):
         (f"GRANT {role} TO pip_api", f"REVOKE {role} FROM pip_api")
         for role in ("pip_migrator", "pip_fixture_group", "pg_execute_server_program")
     ]
+    cases.append((
+        "GRANT pip_migrator TO pip_api WITH INHERIT FALSE, SET FALSE",
+        "REVOKE pip_migrator FROM pip_api",
+    ))
     startup = (
         "import asyncio\n"
         "from app.__main__ import app, lifespan\n"
