@@ -11,7 +11,6 @@ from argon2.exceptions import VerifyMismatchError
 
 
 MAIL_DOMAINS = frozenset({"gmail.com", "outlook.com", "yahoo.com", "rediffmail.com"})
-MIN_PASSWORD_LENGTH = 15
 RECOVERY_MARKS = "23456789BCDFGHJKMNPQRSTVWXYZ"
 
 # About 0.4 seconds a check on the owner's laptop.
@@ -25,31 +24,50 @@ def login_name(address: str) -> str:
     """Return one spelling for each mailbox. Refuse aliases and unlisted mail services.
 
     This shows neither that the mailbox is approved nor that the person controls it.
+    An invitation must keep the exact address, because Gmail spellings share one name here.
     """
-    match = re.fullmatch(r"([A-Za-z0-9]+(?:[._][A-Za-z0-9]+)*)@([A-Za-z.]+)", address)
-    if not match or len(match[1]) > 64 or match[2].lower() not in MAIL_DOMAINS:
-        raise ValueError(
-            "Use a plain address from " + ", ".join(sorted(MAIL_DOMAINS)) + ", with no plus or hyphen."
-        )
-    name, domain = match[1].lower(), match[2].lower()
+    match = len(address) <= 254 and re.fullmatch(
+        r"([A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)@([A-Za-z.]+)", address
+    )
+    name, domain = (match[1].lower(), match[2].lower()) if match else ("", "")
+    # Yahoo's disposable addresses are a base name, a hyphen and a keyword.
+    if domain not in MAIL_DOMAINS or len(name) > 64 or (domain == "yahoo.com" and "-" in name):
+        raise ValueError("Use a plain address, not an alias, from " + ", ".join(sorted(MAIL_DOMAINS)) + ".")
     if domain == "gmail.com":
         name = name.replace(".", "")
     return f"{name}@{domain}"
 
 
+def _usable(password: str) -> str | None:
+    """Bound the work first, because normalising a very long text can stall the program."""
+    if len(password) > 1024:
+        return None
+    try:
+        password.encode()
+    except UnicodeEncodeError:
+        return None
+    return normalize("NFC", password)
+
+
 def hash_password(password: str) -> str:
-    password = normalize("NFC", password)
-    if len(password) < MIN_PASSWORD_LENGTH:
-        raise ValueError(f"Use a password of at least {MIN_PASSWORD_LENGTH} characters.")
+    password = _usable(password)
+    if password is None or len(password) < 15:
+        raise ValueError("Use a password of 15 to 1,024 ordinary characters.")
     with _one_check:
         return _hasher.hash(password)
 
 
 def verify_password(stored: str | None, password: str) -> bool:
-    """Do the same work for an unknown account, so the time taken does not reveal it."""
+    """Do the same work for an unknown account, so the time taken does not reveal it.
+
+    A damaged stored hash raises argon2's InvalidHashError or VerificationError.
+    """
+    password = _usable(password)
+    if password is None:
+        return False
     with _one_check:
         try:
-            _hasher.verify(stored or _DECOY, normalize("NFC", password))
+            _hasher.verify(stored or _DECOY, password)
         except VerifyMismatchError:
             return False
     return stored is not None
@@ -66,9 +84,11 @@ def proved_step(secret: bytes, code: str, now: float) -> int | None:
 
     The caller must store the step and refuse any step at or below the last one.
     """
+    if not re.fullmatch("[0-9]{6}", code):
+        return None
     current = int(now) // 30
     for step in (current, current - 1):
-        if hmac.compare_digest(_authenticator_code(secret, step).encode(), code.encode()):
+        if hmac.compare_digest(_authenticator_code(secret, step), code):
             return step
     return None
 
@@ -82,4 +102,4 @@ def new_recovery_codes() -> list[str]:
 
 
 def plain_recovery_code(typed: str) -> str:
-    return typed.upper().replace("-", "").replace(" ", "")
+    return re.sub("[^0-9A-Z]", "", typed.upper())

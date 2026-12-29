@@ -22,7 +22,7 @@ def test_only_the_current_and_previous_steps_are_accepted():
     assert [credentials.proved_step(RFC_SECRET, code, now) for now in (29.9, 30, 59.9, 60, 89.9, 90)] == [
         None, 1, 1, 1, 1, None,
     ]
-    for wrong in ("", "28708", "2870820", "287083", "２８７０８２"):
+    for wrong in ("", "28708", "2870820", "287083", "２８７０８２", "28708\ud800"):
         assert credentials.proved_step(RFC_SECRET, wrong, 59) is None
 
 
@@ -32,7 +32,7 @@ def test_password_rules_and_verification(monkeypatch):
     assert "fourteen marks" not in str(refused.value)
 
     stored = credentials.hash_password("caf\u00e9 fifteen ok")
-    assert stored.startswith("$argon2id$") and stored != credentials.hash_password("caf\u00e9 fifteen ok")
+    assert stored.startswith("$argon2id$v=19$m=65536,t=3,p=1$") and stored != credentials.hash_password("caf\u00e9 fifteen ok")
     assert credentials.verify_password(stored, "cafe\u0301 fifteen ok")
     assert not credentials.verify_password(stored, "caf\u00e9 fifteen OK")
 
@@ -44,7 +44,7 @@ def test_recovery_codes():
     codes = credentials.new_recovery_codes()
     assert len(set(codes)) == 10
     assert all(re.fullmatch(r"([2-9B-DF-HJKMNP-TV-Z]{5}-?){3}", code) for code in codes)
-    typed = codes[0].lower().replace("-", " ")
+    typed = codes[0].lower().replace("-", " \u2013") + "\n"
     stored = credentials.hash_password(credentials.plain_recovery_code(codes[0]))
     assert credentials.verify_password(stored, credentials.plain_recovery_code(typed))
     assert not credentials.verify_password(stored, credentials.plain_recovery_code(codes[1]))
@@ -54,6 +54,7 @@ def test_recovery_codes():
     ("Owner.One@Gmail.com", "ownerone@gmail.com"),
     ("owner.one@outlook.com", "owner.one@outlook.com"),
     ("owner_1@yahoo.com", "owner_1@yahoo.com"),
+    ("First-Last@outlook.com", "first-last@outlook.com"),
 ])
 def test_one_login_name_for_each_mailbox(address, login):
     assert credentials.login_name(address) == login
@@ -62,9 +63,30 @@ def test_one_login_name_for_each_mailbox(address, login):
 @pytest.mark.parametrize("address", [
     "owner+shop@gmail.com", "owner-shop@yahoo.com", "owner@mail.gmail.com", "owner@gmail.com.example",
     "owner@tempmail.example", "owner..one@gmail.com", ".owner@gmail.com", "owner@gmail.com\n", " owner@gmail.com",
-    "\u043ewner@gmail.com", "\u212aeeper@gmail.com", "@gmail.com", "owner", "a" * 65 + "@outlook.com",
+    "\u043ewner@gmail.com", "\u212aeeper@gmail.com", "@gmail.com", "owner", "a" * 65 + "@outlook.com", "owner--one@outlook.com",
 ])
 def test_aliases_and_other_mail_services_are_refused(address):
     with pytest.raises(ValueError) as refused:
         credentials.login_name(address)
     assert address not in str(refused.value)
+
+
+@pytest.mark.parametrize("password", ["\u0344" * 1025, "fifteen marks ok \ud800"])
+def test_unusable_password_is_refused_before_any_work(monkeypatch, password):
+    monkeypatch.setattr(credentials, "_hasher", None)
+    assert not credentials.verify_password(None, password)
+    with pytest.raises(ValueError, match="^Use a password of 15 to 1,024 ordinary characters.$"):
+        credentials.hash_password(password)
+
+
+def test_unknown_account_costs_one_full_check(monkeypatch):
+    checked = []
+
+    class Hasher:
+        def verify(self, stored, password):
+            assert credentials._one_check.locked()
+            checked.append(stored)
+
+    monkeypatch.setattr(credentials, "_hasher", Hasher())
+    assert not credentials.verify_password(None, "fifteen marks ok")
+    assert checked == [credentials._DECOY]

@@ -336,23 +336,20 @@ def test_identity_parent_migration(cluster):
     """)
     assert privileges.stdout.strip() == "f|f|f"
 
-    api_client = client.copy()
-    api_client[api_client.index("-U") + 1] = "pip_api"
-    api_login = {**api_env, "PGPASSWORD": api_env["PIP_PHASE1_DB_PASSWORD"]}
-    for selection in ("password_hash FROM identity.account", "owner_id FROM identity.workspace"):
-        denied = run(*api_client, "-v", "VERBOSITY=verbose", "-c", f"SELECT {selection}",
-                     env=api_login, check=False)
-        assert denied.returncode != 0 and "42501" in denied.stderr, denied.stderr
+    def query_as(role, password, *statements):
+        login = ["-U", role, *(part for text in statements for part in ("-c", text))]
+        return run(*client, "-q", "-v", "VERBOSITY=verbose", *login,
+                   env={**admin_env, "PGPASSWORD": password}, check=False)
 
-    owner_client = client.copy()
-    owner_client[owner_client.index("-U") + 1] = "pip_migrator"
-    owner_login = {**migration_env, "PGPASSWORD": migration_env["PIP_PHASE1_MIGRATION_PASSWORD"]}
+    api = ("pip_api", api_env["PIP_PHASE1_DB_PASSWORD"])
+    migrator = ("pip_migrator", migration_env["PIP_PHASE1_MIGRATION_PASSWORD"])
     for table in ("account", "workspace"):
         query = f"SELECT count(*) FROM identity.{table}"
-        denied = run(*owner_client, "-v", "VERBOSITY=verbose", "-c", query, env=owner_login, check=False)
-        assert denied.returncode != 0 and "42501" in denied.stderr, denied.stderr
-        hidden = run(*owner_client, "-q", "-c", "SET ROLE pip_schema_owner", "-c", query, env=owner_login)
-        assert hidden.stdout.strip() == "0"
+        for login in (api, migrator):
+            denied = query_as(*login, query)
+            assert denied.returncode != 0 and "42501" in denied.stderr, denied.stderr
+        hidden = query_as(*migrator, "SET ROLE pip_schema_owner", query)
+        assert hidden.returncode == 0 and hidden.stdout.strip() == "0", hidden.stderr
 
     undo = run(sys.executable, "-m", "alembic", "downgrade", "base", env=migration_env, check=False)
     assert undo.returncode != 0 and "has no attribute 'downgrade'" in undo.stderr, undo.stderr

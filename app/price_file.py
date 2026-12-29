@@ -39,7 +39,7 @@ Price = Annotated[
 
 class PriceRow(BaseModel):
     listing_id: Code
-    session_date: Annotated[date, _shape(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")] = Field(description="a real date, YYYY-MM-DD")
+    session_date: Annotated[date, _shape(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}")] = Field(description="a real date, YYYY-MM-DD")
     open: Price
     high: Price
     low: Price
@@ -48,7 +48,7 @@ class PriceRow(BaseModel):
     currency: Literal["INR"] = Field(description="INR")
     basis: Annotated[str, _shape(r"raw|adjusted:[A-Za-z0-9._-]{1,40}")] = Field(description="raw or adjusted:name")
     available_at: Annotated[
-        AwareDatetime, _shape(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})")
+        AwareDatetime, _shape(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})")
     ] = Field(description="a time with its zone, such as 2026-12-29T18:30:00+05:30")
     source_record_id: Code
     revision: Annotated[int, _shape(r"[1-9][0-9]{0,8}")] = Field(description="a whole number, 1 or more")
@@ -79,12 +79,19 @@ def read_prices(data: bytes) -> tuple[dict[int, PriceRow], dict[int, str]]:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise FileRefused("The file is not a UTF-8 CSV file.") from None
-    rows, refused = {}, {}
+    rows, refused, line = {}, {}, 1
     lines = csv.reader(io.StringIO(text, newline=""), strict=True)
     try:
         if next(lines, None) != HEADER:
             raise FileRefused("The first line must be exactly: " + ",".join(HEADER))
+        line = 2
         for cells in lines:
+            # No valid value holds a line break. Without this check a stray quote hides good rows.
+            if lines.line_num != line:
+                raise FileRefused(f"Line {line} has a quoted value that runs past the end of the line.")
+            line += 1
+            if not cells:
+                continue
             if len(rows) + len(refused) == MAX_ROWS:
                 raise FileRefused("The file has more than 50,000 rows.")
             if len(cells) != len(HEADER):
@@ -95,5 +102,5 @@ def read_prices(data: bytes) -> tuple[dict[int, PriceRow], dict[int, str]]:
             except ValidationError as error:
                 refused[lines.line_num] = _reason(error)
     except csv.Error:
-        raise FileRefused(f"Line {lines.line_num} is not valid CSV.") from None
+        raise FileRefused(f"Line {line} is not valid CSV.") from None
     return rows, refused
