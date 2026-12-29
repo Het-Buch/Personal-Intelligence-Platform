@@ -1,4 +1,8 @@
-"""Create the restricted account and workspace parents."""
+"""Create the restricted account and workspace parents.
+
+There is no downgrade because it would delete every account. Until backup and restore
+is built, recreate the synthetic database.
+"""
 
 from alembic import op
 
@@ -14,8 +18,8 @@ def upgrade() -> None:
         CREATE TABLE identity.account (
             id uuid PRIMARY KEY,
             created_at timestamptz NOT NULL DEFAULT now(),
-            login text NOT NULL CHECK (login = btrim(login) AND login <> ''),
-            password_hash text NOT NULL CHECK (btrim(password_hash) <> ''),
+            login text NOT NULL CHECK (login ~ '^[!-~]+$'),
+            password_hash text NOT NULL CHECK (starts_with(password_hash, '$argon2id$')),
             state text NOT NULL CHECK (state IN ('active', 'disabled')),
             credential_generation bigint NOT NULL DEFAULT 1 CHECK (credential_generation > 0),
             revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0)
@@ -58,12 +62,7 @@ def upgrade() -> None:
         BEFORE UPDATE OF owner_id ON identity.workspace
         FOR EACH ROW EXECUTE FUNCTION identity.reject_workspace_owner_change()
     """)
+    for table in ("account", "workspace"):
+        op.execute(f"ALTER TABLE identity.{table} ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY")
     op.execute("REVOKE ALL ON FUNCTION identity.reject_workspace_owner_change() FROM PUBLIC, pip_api")
     op.execute("REVOKE ALL ON ALL TABLES IN SCHEMA identity FROM PUBLIC, pip_api")
-
-
-def downgrade() -> None:
-    op.execute("DROP TABLE identity.workspace")
-    op.execute("DROP FUNCTION identity.reject_workspace_owner_change()")
-    op.execute("DROP TABLE identity.account")
-    op.execute("DROP SCHEMA identity")

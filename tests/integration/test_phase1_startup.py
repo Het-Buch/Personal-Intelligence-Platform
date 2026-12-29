@@ -276,19 +276,23 @@ def test_identity_parent_migration(cluster):
     workspace = "00000000-0000-4000-8000-000000000011"
     sql(f"""
         INSERT INTO identity.account (id, login, password_hash, state)
-        VALUES ('{first}', 'owner-one@example.invalid', 'fixture-hash', 'active'),
-               ('{second}', 'owner-two@example.invalid', 'fixture-hash', 'active');
+        VALUES ('{first}', 'owner-one@example.invalid', '$argon2id$fixture', 'active'),
+               ('{second}', 'owner-two@example.invalid', '$argon2id$fixture', 'active');
         INSERT INTO identity.workspace (id, owner_id, name, state, finance_home)
         VALUES ('{workspace}', '{first}', 'First home', 'active', true),
                (gen_random_uuid(), '{second}', 'Second home', 'active', true);
     """)
 
+    add_account = (
+        "INSERT INTO identity.account (id, login, password_hash, state) "
+        "VALUES (gen_random_uuid(), {}, '{}', 'active')"
+    )
     for statement, sqlstate in (
-        (
-            "INSERT INTO identity.account (id, login, password_hash, state) VALUES "
-            "(gen_random_uuid(), 'OWNER-ONE@example.invalid', 'fixture-hash', 'active')",
-            "23505",
-        ),
+        (add_account.format("'OWNER-ONE@example.invalid'", "$argon2id$fixture"), "23505"),
+        (add_account.format("'owner-three@example.invalid'", "a plain password"), "23514"),
+        (add_account.format("E'owner-one@example.invalid\\t'", "$argon2id$fixture"), "23514"),
+        (add_account.format("U&'owner\\00A0one@example.invalid'", "$argon2id$fixture"), "23514"),
+        (add_account.format("U&'\\043Ewner-one@example.invalid'", "$argon2id$fixture"), "23514"),
         (
             "INSERT INTO identity.workspace (id, owner_id, name, state, finance_home) VALUES "
             f"(gen_random_uuid(), '{first}', 'Extra home', 'active', true)",
@@ -310,8 +314,8 @@ def test_identity_parent_migration(cluster):
 
     privileges = sql("""
         SELECT has_schema_privilege('pip_api', 'identity', 'USAGE'),
-               has_table_privilege('pip_api', 'identity.account', 'SELECT'),
-               has_table_privilege('pip_api', 'identity.workspace', 'SELECT')
+               has_table_privilege('pip_api', 'identity.account', 'SELECT, INSERT, UPDATE, DELETE'),
+               has_table_privilege('pip_api', 'identity.workspace', 'SELECT, INSERT, UPDATE, DELETE')
     """)
     assert privileges.stdout.strip() == "f|f|f"
 
@@ -323,7 +327,13 @@ def test_identity_parent_migration(cluster):
                      env=api_login, check=False)
         assert denied.returncode != 0 and "42501" in denied.stderr, denied.stderr
 
-    run(sys.executable, "-m", "alembic", "downgrade", "base", env=migration_env)
-    assert sql("SELECT to_regnamespace('identity') IS NULL").stdout.strip() == "t"
-    run(sys.executable, "-m", "alembic", "upgrade", "0001_identity_parents", env=migration_env)
-    assert sql("SELECT count(*) FROM identity.workspace").stdout.strip() == "0"
+    owner_client = client.copy()
+    owner_client[owner_client.index("-U") + 1] = "pip_migrator"
+    owner_login = {**migration_env, "PGPASSWORD": migration_env["PIP_PHASE1_MIGRATION_PASSWORD"]}
+    for table in ("account", "workspace"):
+        hidden = run(*owner_client, "-c", f"SELECT count(*) FROM identity.{table}", env=owner_login)
+        assert hidden.stdout.strip() == "0"
+
+    undo = run(sys.executable, "-m", "alembic", "downgrade", "base", env=migration_env, check=False)
+    assert undo.returncode != 0 and "has no attribute 'downgrade'" in undo.stderr, undo.stderr
+    assert sql("SELECT count(*) FROM identity.account").stdout.strip() == "2"
