@@ -1048,6 +1048,24 @@ def test_identity_owner_scope(cluster):
             _, refusal = waiting.communicate(timeout=20)
     assert waiting.returncode != 0 and refused in refusal, refusal
     assert tried("pip_api", bind("side")) == []
+    # The scope insert waits for its workspace. A deadline that passes during that wait refuses the bind.
+    scopes = "SELECT count(*) FROM identity.transaction_scope"
+    before = sql(scopes).stdout
+    sql(f"SET session_replication_role = replica; {lease(waiting_job, 'late', seconds=6)}; "
+        + set_row(session_table, "seen_at = clock_timestamp() - interval '29 minutes 54 seconds'", session_side))
+    with held(client, admin_env, sql, f"SELECT FROM identity.workspace WHERE id IN ({home}, {side}) FOR UPDATE"):
+        late = [
+            subprocess.Popen([*client, "-U", role, "-v", "VERBOSITY=verbose", "-c", text], cwd=ROOT, text=True,
+                             env={**admin_env, "PGPASSWORD": logins[role]}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            for role, text in (("pip_api", bind("side")), ("pip_worker", bind_job(waiting_job, "late")))
+        ]
+        for role in logins:
+            wait_for(sql, f"wait_event_type = 'Lock' AND usename = '{role}' AND query LIKE '%bind_%'")
+        time.sleep(6)
+    for process in late:
+        _, refusal = process.communicate(timeout=20)
+        assert process.returncode != 0 and refused in refusal and "require_live_scope" in refusal, refusal
+    assert sql(scopes).stdout == before
 
     # Invalid jobs, schedules and scopes are refused by the tables themselves.
     check, unique, missing = "23514", "23505", "23503"
