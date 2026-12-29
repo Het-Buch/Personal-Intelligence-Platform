@@ -2,6 +2,7 @@ import re
 from unicodedata import normalize
 
 from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError
 import pytest
 
 from app import credentials
@@ -105,6 +106,7 @@ def test_only_the_approved_cost_is_ever_run(caplog):
 
 def test_unapproved_hash_is_replaced_before_the_check(monkeypatch):
     costly = PasswordHasher(time_cost=3, memory_cost=72 * 1024, parallelism=1).hash("fifteen marks ok")
+    odd_ending = credentials.hash_password("fifteen marks ok")[:-1] + "B"
     checked = []
 
     class Hasher:
@@ -112,8 +114,20 @@ def test_unapproved_hash_is_replaced_before_the_check(monkeypatch):
             checked.append(stored)
 
     monkeypatch.setattr(credentials, "_hasher", Hasher())
-    assert not credentials.verify_password(costly, "fifteen marks ok")
-    assert checked == [credentials._DECOY]
+    for bad in (costly, odd_ending):
+        assert not credentials.verify_password(bad, "fifteen marks ok")
+    assert checked == [credentials._DECOY] * 2
+
+
+def test_a_failed_check_is_not_read_as_a_wrong_password(monkeypatch):
+    class Hasher:
+        def verify(self, stored, password):
+            raise VerificationError("Memory allocation error")
+
+    monkeypatch.setattr(credentials, "_hasher", Hasher())
+    with pytest.raises(VerificationError):
+        credentials.verify_password(None, "fifteen marks ok")
+    assert not credentials._one_check.locked()
 
 
 def test_unknown_account_costs_one_full_check(monkeypatch):

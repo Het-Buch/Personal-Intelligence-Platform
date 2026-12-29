@@ -8,7 +8,7 @@ from threading import Lock
 from unicodedata import normalize
 
 from argon2 import PasswordHasher
-from argon2.exceptions import VerificationError, VerifyMismatchError
+from argon2.exceptions import VerifyMismatchError
 
 
 log = logging.getLogger("uvicorn.error")
@@ -19,7 +19,7 @@ RECOVERY_MARKS = "23456789BCDFGHJKMNPQRSTVWXYZ"
 _hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=1)
 _DECOY = _hasher.hash(secrets.token_hex())
 # The exact text, because the library's own reader accepts looser forms.
-_APPROVED = re.compile(re.escape(_DECOY.rsplit("$", 2)[0]) + "[$][A-Za-z0-9+/]{22}[$][A-Za-z0-9+/]{43}")
+_APPROVED = re.compile(re.escape(_DECOY.rsplit("$", 2)[0]) + "[$][A-Za-z0-9+/]{21}[AQgw][$][A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]")
 # ponytail: one check at a time holds memory to 64 MiB. Raise it when people wait to sign in.
 _one_check = Lock()
 
@@ -68,7 +68,8 @@ def hash_password(password: str) -> str:
 def verify_password(stored: str | None, password: str) -> bool:
     """Do the same work for an unknown account, so the time taken does not reveal it.
 
-    A stored hash with another type or cost never runs, so it cannot raise the memory used.
+    A damaged stored hash, or one with another type or cost, never runs.
+    A failure inside argon2, such as too little memory, raises its VerificationError.
     """
     password = _usable(password)
     if password is None:
@@ -80,9 +81,6 @@ def verify_password(stored: str | None, password: str) -> bool:
         with _one_check:
             _hasher.verify(stored or _DECOY, password)
     except VerifyMismatchError:
-        return False
-    except VerificationError:
-        log.error("A stored password hash is damaged.")
         return False
     return stored is not None
 
