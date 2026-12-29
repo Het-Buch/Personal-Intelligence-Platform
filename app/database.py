@@ -16,7 +16,11 @@ MIGRATION_ROLE = "pip_migrator"
 TEST_PORTS = {3000, 5000, 8000, 8080, 5432}
 
 
-class DatabaseVersionError(RuntimeError):
+class DatabasePolicyError(RuntimeError):
+    """The database connection does not meet the local startup policy."""
+
+
+class DatabaseVersionError(DatabasePolicyError):
     """The connected PostgreSQL server is outside the qualified series."""
 
 
@@ -113,6 +117,7 @@ def create_database_engine(*, migration: bool = False):
         )
         try:
             require_server_version(connection.info.server_version)
+            connection.execute("SET LOCAL statement_timeout = '2s'")
             verdict = connection.execute(
                 """
                 SELECT current_user = %s AND session_user = %s
@@ -122,11 +127,21 @@ def create_database_engine(*, migration: bool = False):
                     WHERE (rolsuper OR rolbypassrls) AND
                           (rolname = session_user OR pg_catalog.pg_has_role(session_user, oid, 'MEMBER'))
                 )
+                AND (%s OR EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.pg_roles AS login
+                    WHERE login.rolname = session_user AND login.rolcanlogin
+                      AND NOT (login.rolcreaterole OR login.rolcreatedb OR login.rolreplication)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM pg_catalog.pg_auth_members AS member
+                          WHERE member.member = login.oid
+                      )
+                ))
                 """,
-                (role, role),
+                (role, role, migration),
             ).fetchone()
             if verdict != (True,):
-                raise RuntimeError("Database login must match its assigned role and have no SUPERUSER or BYPASSRLS access.")
+                raise DatabasePolicyError("Database login failed its restricted role check.")
             connection.rollback()
         except BaseException:
             connection.close()

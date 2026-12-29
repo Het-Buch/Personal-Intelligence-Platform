@@ -1,4 +1,5 @@
 import ctypes
+from contextlib import contextmanager
 import http.client
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ API_PORT = 8000
 DATABASE = "pip_phase1_synthetic"
 ADMIN = "pip_fixture_admin"
 OLDER_BIN = Path(os.environ.get("PIP_OLDER_POSTGRES_BIN", "C:/Program Files/PostgreSQL/17/bin"))
+PATCHED_BIN = ROOT / ".work/phase1-runtime/postgresql-17.12/pgsql/bin"
 LIBPQ_DIAGNOSTIC = "Psycopg python, libpq 17.12 from .work/phase1-runtime/postgresql-17.12/pgsql/bin/libpq.dll"
 
 
@@ -33,6 +35,43 @@ def assert_port_closed(port):
         if len(fields) == 5 and fields[3] == "LISTENING" and fields[1].endswith(f":{port}"):
             listeners.append(line)
     assert not listeners, f"Test port {port} already has a listener."
+
+
+def health(host=None):
+    headers = {"Host": host} if host else {}
+    client_http = http.client.HTTPConnection("127.0.0.1", API_PORT, timeout=8)
+    try:
+        client_http.request("GET", "/v1/health", headers=headers)
+        response = client_http.getresponse()
+        return response.status, response.read()
+    finally:
+        client_http.close()
+
+
+@contextmanager
+def running_api(env, tmp_path):
+    assert_port_closed(API_PORT)
+    app_log = tmp_path / "api.log"
+    with app_log.open("w", encoding="utf-8") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "app"], cwd=ROOT, env=env, stdout=log, stderr=log
+        )
+        try:
+            deadline = time.monotonic() + 25
+            while True:
+                try:
+                    assert health() == (200, b'{"status":"ok"}')
+                    break
+                except (ConnectionRefusedError, TimeoutError):
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        pytest.fail(app_log.read_text(encoding="utf-8"))
+                    time.sleep(0.1)
+            yield
+        finally:
+            process.terminate()
+            process.wait(timeout=15)
+            assert_port_closed(API_PORT)
+    assert LIBPQ_DIAGNOSTIC in app_log.read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -133,56 +172,49 @@ def test_old_server_refused_by_api_and_migrations(cluster):
 
 
 @pytest.mark.parametrize(
-    "cluster", [ROOT / ".work/phase1-runtime/postgresql-17.12/pgsql/bin"], indirect=True
+    "cluster", [PATCHED_BIN], indirect=True
 )
 def test_patched_server_backs_api_and_migration(cluster, tmp_path):
     version, api_env, migration_env, client, admin_env = cluster
     assert version == 170012
     for env in (api_env, migration_env):
         env["PATH"] = str(OLDER_BIN) + os.pathsep + env["PATH"]
-    assert_port_closed(API_PORT)
-    app_log = tmp_path / "api.log"
-    with app_log.open("w", encoding="utf-8") as log:
-        process = subprocess.Popen(
-            [sys.executable, "-m", "app"], cwd=ROOT, env=api_env, stdout=log, stderr=log
-        )
-        try:
-            deadline = time.monotonic() + 15
-            while True:
-                client_http = http.client.HTTPConnection("127.0.0.1", API_PORT, timeout=2)
-                try:
-                    client_http.request("GET", "/v1/health")
-                    response = client_http.getresponse()
-                    assert response.status == 200 and b'"status":"ok"' in response.read()
-                    client_http.request("GET", "/v1/health", headers={"Host": "example.invalid"})
-                    assert client_http.getresponse().status == 400
-                    break
-                except (ConnectionRefusedError, TimeoutError):
-                    if process.poll() is not None or time.monotonic() >= deadline:
-                        pytest.fail(app_log.read_text(encoding="utf-8"))
-                    time.sleep(0.1)
-                finally:
-                    client_http.close()
-        finally:
-            process.terminate()
-            process.wait(timeout=15)
-            assert_port_closed(API_PORT)
-    assert LIBPQ_DIAGNOSTIC in app_log.read_text(encoding="utf-8")
+    with running_api(api_env, tmp_path):
+        assert health("example.invalid")[0] == 400
 
     can_create = run(
         *client, "-c", "SELECT has_schema_privilege('pip_api', 'public', 'CREATE')",
         env=admin_env,
     )
     assert can_create.stdout.strip() == "f"
-    for privilege in ("SUPERUSER", "BYPASSRLS"):
-        run(*client, "-c", f"ALTER ROLE pip_api {privilege}", env=admin_env)
+    run(
+        *client, input_text="""
+            CREATE ROLE pip_fixture_bypass NOLOGIN BYPASSRLS;
+            CREATE ROLE pip_fixture_group NOLOGIN;
+            GRANT pip_fixture_bypass TO pip_fixture_group;
+        """, env=admin_env,
+    )
+    cases = [
+        (f"ALTER ROLE pip_api {flag}", f"ALTER ROLE pip_api NO{flag}")
+        for flag in ("SUPERUSER", "BYPASSRLS", "CREATEROLE", "REPLICATION", "CREATEDB")
+    ] + [
+        (f"GRANT {role} TO pip_api", f"REVOKE {role} FROM pip_api")
+        for role in ("pip_migrator", "pip_fixture_group", "pg_execute_server_program")
+    ]
+    startup = (
+        "import asyncio\n"
+        "from app.__main__ import app, lifespan\n"
+        "async def verify():\n    async with lifespan(app):\n        pass\n"
+        "asyncio.run(verify())"
+    )
+    for grant, revoke in cases:
+        run(*client, "-c", grant, env=admin_env)
         try:
-            rejected = run(sys.executable, "-m", "app", env=api_env, check=False)
-            assert rejected.returncode != 0
-            assert "SUPERUSER or BYPASSRLS" in rejected.stderr, rejected.stderr
+            rejected = run(sys.executable, "-c", startup, env=api_env, check=False)
+            assert rejected.returncode != 0, grant
+            assert "restricted role" in rejected.stderr, rejected.stderr
         finally:
-            run(*client, "-c", f"ALTER ROLE pip_api NO{privilege}", env=admin_env)
-            assert_port_closed(API_PORT)
+            run(*client, "-c", revoke, env=admin_env)
 
     versions = tmp_path / "versions"
     versions.mkdir()
@@ -207,3 +239,12 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path):
     )
     assert table.stdout.strip() == "phase1_probe"
     print(f"API and Alembic used {LIBPQ_DIAGNOSTIC}.")
+
+
+@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
+def test_health_refuses_requests_after_postgres_stops(cluster, tmp_path):
+    _, api_env, _, _, _ = cluster
+    with running_api(api_env, tmp_path):
+        run(PATCHED_BIN / "pg_ctl.exe", "stop", "-D", tmp_path / "data", "-m", "fast", "-w")
+        assert_port_closed(DB_PORT)
+        assert health() == (503, b'{"status":"unavailable"}')
