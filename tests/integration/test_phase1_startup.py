@@ -130,9 +130,12 @@ def cluster(request, tmp_path):
             input_text=f"""
                 CREATE ROLE pip_api LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{api_password}';
                 CREATE ROLE pip_migrator LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{migration_password}';
-                CREATE DATABASE {DATABASE} OWNER pip_migrator;
+                CREATE ROLE pip_schema_owner NOLOGIN;
+                GRANT pip_schema_owner TO pip_migrator WITH INHERIT FALSE, SET TRUE;
+                CREATE DATABASE {DATABASE} OWNER pip_schema_owner TEMPLATE template0
+                    LOCALE_PROVIDER icu ICU_LOCALE 'tr-TR';
                 REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC;
-                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api;
+                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_migrator;
             """,
             env=admin_env,
         )
@@ -201,12 +204,13 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path):
         for flag in ("SUPERUSER", "BYPASSRLS", "CREATEROLE", "REPLICATION", "CREATEDB")
     ] + [
         (f"GRANT {role} TO pip_api", f"REVOKE {role} FROM pip_api")
-        for role in ("pip_migrator", "pip_fixture_group", "pg_execute_server_program")
+        for role in ("pip_migrator", "pip_schema_owner", "pip_fixture_group", "pg_execute_server_program")
     ]
     cases.append((
         "GRANT pip_migrator TO pip_api WITH INHERIT FALSE, SET FALSE",
         "REVOKE pip_migrator FROM pip_api",
     ))
+    cases.append(("ALTER ROLE pip_schema_owner LOGIN", "ALTER ROLE pip_schema_owner NOLOGIN"))
     startup = (
         "import asyncio\n"
         "from app.__main__ import app, lifespan\n"
@@ -268,16 +272,24 @@ def test_identity_parent_migration(cluster):
         "SELECT tablename, tableowner FROM pg_catalog.pg_tables "
         "WHERE schemaname = 'identity' ORDER BY tablename"
     )
-    assert names.stdout.splitlines() == ["account|pip_migrator", "workspace|pip_migrator"]
+    assert names.stdout.splitlines() == ["account|pip_schema_owner", "workspace|pip_schema_owner"]
+    others = sql("""
+        SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'identity'
+        UNION ALL SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE pronamespace = 'identity'::regnamespace
+        UNION ALL SELECT rolcanlogin::text FROM pg_roles WHERE rolname = 'pip_schema_owner'
+    """)
+    assert others.stdout.splitlines() == ["pip_schema_owner", "pip_schema_owner", "false"]
     assert sql("SELECT count(*) FROM identity.account").stdout.strip() == "0"
 
     first = "00000000-0000-4000-8000-000000000001"
     second = "00000000-0000-4000-8000-000000000002"
     workspace = "00000000-0000-4000-8000-000000000011"
+    # Made by the approved library from random text. The form matters here, not the password.
+    good_hash = "$argon2id$v=19$m=65536,t=3,p=1$bQHtEPEqGMHjJiQyFW2GTw$ztEcMhKqwWt2xjNeylbX1Kd/VogrWKrkG+lOLSX7YYQ"
     sql(f"""
         INSERT INTO identity.account (id, login, password_hash, state)
-        VALUES ('{first}', 'owner-one@example.invalid', '$argon2id$fixture', 'active'),
-               ('{second}', 'owner-two@example.invalid', '$argon2id$fixture', 'active');
+        VALUES ('{first}', 'owner-iris@example.invalid', '{good_hash}', 'active'),
+               ('{second}', 'owner-two@example.invalid', '{good_hash}', 'active');
         INSERT INTO identity.workspace (id, owner_id, name, state, finance_home)
         VALUES ('{workspace}', '{first}', 'First home', 'active', true),
                (gen_random_uuid(), '{second}', 'Second home', 'active', true);
@@ -288,11 +300,16 @@ def test_identity_parent_migration(cluster):
         "VALUES (gen_random_uuid(), {}, '{}', 'active')"
     )
     for statement, sqlstate in (
-        (add_account.format("'OWNER-ONE@example.invalid'", "$argon2id$fixture"), "23505"),
+        (add_account.format("'owner-iris@example.invalid'", good_hash), "23505"),
+        (add_account.format("'OWNER-IRIS@example.invalid'", good_hash), "23514"),
+        (add_account.format("'owner-three@example.invalid'", "$argon2id$fixture"), "23514"),
+        (add_account.format("'owner-three@example.invalid'", good_hash[:-1]), "23514"),
+        (add_account.format("'owner-three@example.invalid'", good_hash + "A"), "23514"),
+        (add_account.format("'owner-three@example.invalid'", good_hash.replace("argon2id", "argon2i")), "23514"),
         (add_account.format("'owner-three@example.invalid'", "a plain password"), "23514"),
-        (add_account.format("E'owner-one@example.invalid\\t'", "$argon2id$fixture"), "23514"),
-        (add_account.format("U&'owner\\00A0one@example.invalid'", "$argon2id$fixture"), "23514"),
-        (add_account.format("U&'\\043Ewner-one@example.invalid'", "$argon2id$fixture"), "23514"),
+        (add_account.format("E'owner-iris@example.invalid\\t'", good_hash), "23514"),
+        (add_account.format("U&'owner\\00A0iris@example.invalid'", good_hash), "23514"),
+        (add_account.format("U&'\\043Ewner-iris@example.invalid'", good_hash), "23514"),
         (
             "INSERT INTO identity.workspace (id, owner_id, name, state, finance_home) VALUES "
             f"(gen_random_uuid(), '{first}', 'Extra home', 'active', true)",
@@ -331,7 +348,10 @@ def test_identity_parent_migration(cluster):
     owner_client[owner_client.index("-U") + 1] = "pip_migrator"
     owner_login = {**migration_env, "PGPASSWORD": migration_env["PIP_PHASE1_MIGRATION_PASSWORD"]}
     for table in ("account", "workspace"):
-        hidden = run(*owner_client, "-c", f"SELECT count(*) FROM identity.{table}", env=owner_login)
+        query = f"SELECT count(*) FROM identity.{table}"
+        denied = run(*owner_client, "-v", "VERBOSITY=verbose", "-c", query, env=owner_login, check=False)
+        assert denied.returncode != 0 and "42501" in denied.stderr, denied.stderr
+        hidden = run(*owner_client, "-q", "-c", "SET ROLE pip_schema_owner", "-c", query, env=owner_login)
         assert hidden.stdout.strip() == "0"
 
     undo = run(sys.executable, "-m", "alembic", "downgrade", "base", env=migration_env, check=False)

@@ -18,14 +18,14 @@ def upgrade() -> None:
         CREATE TABLE identity.account (
             id uuid PRIMARY KEY,
             created_at timestamptz NOT NULL DEFAULT now(),
-            login text NOT NULL CHECK (login ~ '^[!-~]+$'),
-            password_hash text NOT NULL CHECK (starts_with(password_hash, '$argon2id$')),
+            login text COLLATE "C" NOT NULL UNIQUE CHECK (login ~ '^[!-~]+$' AND login !~ '[A-Z]'),
+            password_hash text COLLATE "C" NOT NULL CHECK (password_hash ~
+                '^[$]argon2id[$]v=19[$]m=[1-9][0-9]*,t=[1-9][0-9]*,p=[1-9][0-9]*[$][A-Za-z0-9+/]{22}[$][A-Za-z0-9+/]{43}$'),
             state text NOT NULL CHECK (state IN ('active', 'disabled')),
             credential_generation bigint NOT NULL DEFAULT 1 CHECK (credential_generation > 0),
             revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0)
         )
     """)
-    op.execute("CREATE UNIQUE INDEX account_login_uq ON identity.account (lower(login))")
     op.execute("CREATE INDEX account_state_idx ON identity.account (state)")
 
     op.execute("""

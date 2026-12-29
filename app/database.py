@@ -13,6 +13,7 @@ LOCAL_HOST = "127.0.0.1"
 SYNTHETIC_DATABASE = "pip_phase1_synthetic"
 API_ROLE = "pip_api"
 MIGRATION_ROLE = "pip_migrator"
+SCHEMA_OWNER = "pip_schema_owner"
 TEST_PORTS = {3000, 5000, 8000, 8080, 5432}
 
 
@@ -127,6 +128,9 @@ def create_database_engine(*, migration: bool = False):
                     WHERE (rolsuper OR rolbypassrls) AND
                           (rolname = session_user OR pg_catalog.pg_has_role(session_user, oid, 'MEMBER'))
                 )
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s AND rolcanlogin
+                )
                 AND (%s OR EXISTS (
                     SELECT 1
                     FROM pg_catalog.pg_roles AS login
@@ -138,7 +142,7 @@ def create_database_engine(*, migration: bool = False):
                       )
                 ))
                 """,
-                (role, role, migration),
+                (role, role, SCHEMA_OWNER, migration),
             ).fetchone()
             if verdict != (True,):
                 raise DatabasePolicyError("Database login failed its restricted role check.")
