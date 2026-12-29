@@ -12,7 +12,6 @@ from argon2.exceptions import VerifyMismatchError
 
 
 log = logging.getLogger("uvicorn.error")
-MAIL_DOMAINS = frozenset({"gmail.com", "outlook.com", "yahoo.com", "rediffmail.com"})
 RECOVERY_MARKS = "23456789BCDFGHJKMNPQRSTVWXYZ"
 
 # About 0.4 seconds a check on the owner's laptop.
@@ -25,21 +24,15 @@ _one_check = Lock()
 
 
 def login_name(address: str) -> str:
-    """Return one spelling for each mailbox. Refuse aliases and unlisted mail services.
+    """Return one spelling for each mailbox. Refuse aliases and every other mail service.
 
     This shows neither that the mailbox is approved nor that the person controls it.
     An invitation must keep the exact address, because Gmail spellings share one name here.
     """
-    match = len(address) <= 254 and re.fullmatch(
-        r"([A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)@([A-Za-z.]+)", address
-    )
-    name, domain = (match[1].lower(), match[2].lower()) if match else ("", "")
-    # Yahoo's disposable addresses are a base name, a hyphen and a keyword.
-    if domain not in MAIL_DOMAINS or len(name) > 64 or (domain == "yahoo.com" and "-" in name):
-        raise ValueError("Use a plain address, not an alias, from " + ", ".join(sorted(MAIL_DOMAINS)) + ".")
-    if domain == "gmail.com":
-        name = name.replace(".", "")
-    return f"{name}@{domain}"
+    name, _, domain = address.rpartition("@")
+    if len(name) > 64 or not re.fullmatch(r"[A-Za-z0-9]+(\.[A-Za-z0-9]+)*", name) or domain.lower() != "gmail.com":
+        raise ValueError("Use a plain Gmail address, not an alias.")
+    return name.replace(".", "").lower() + "@gmail.com"
 
 
 def _usable(password: str) -> str | None:

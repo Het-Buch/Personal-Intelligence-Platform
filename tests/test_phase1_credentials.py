@@ -55,18 +55,17 @@ def test_recovery_codes():
 
 @pytest.mark.parametrize(("address", "login"), [
     ("Owner.One@Gmail.com", "ownerone@gmail.com"),
-    ("owner.one@outlook.com", "owner.one@outlook.com"),
-    ("owner_1@yahoo.com", "owner_1@yahoo.com"),
-    ("First-Last@outlook.com", "first-last@outlook.com"),
+    ("owner1@gmail.com", "owner1@gmail.com"),
+    ("a" * 64 + "@gmail.com", "a" * 64 + "@gmail.com"),
 ])
 def test_one_login_name_for_each_mailbox(address, login):
     assert credentials.login_name(address) == login
 
 
 @pytest.mark.parametrize("address", [
-    "owner+shop@gmail.com", "owner-shop@yahoo.com", "owner@mail.gmail.com", "owner@gmail.com.example",
+    "owner+shop@gmail.com", "owner-shop@gmail.com", "owner_1@gmail.com", "owner@outlook.com", "owner@yahoo.com", "owner@rediffmail.com", "owner@mail.gmail.com", "owner@gmail.com.example",
     "owner@tempmail.example", "owner..one@gmail.com", ".owner@gmail.com", "owner@gmail.com\n", " owner@gmail.com",
-    "\u043ewner@gmail.com", "\u212aeeper@gmail.com", "@gmail.com", "owner", "a" * 65 + "@outlook.com", "owner--one@outlook.com",
+    "\u043ewner@gmail.com", "\u212aeeper@gmail.com", "@gmail.com", "owner", "a" * 65 + "@gmail.com", "owner@gmailxcom",
 ])
 def test_aliases_and_other_mail_services_are_refused(address):
     with pytest.raises(ValueError) as refused:
