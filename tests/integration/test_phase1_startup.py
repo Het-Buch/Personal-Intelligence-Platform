@@ -396,7 +396,7 @@ def test_identity_sign_in_and_permission_tables(cluster):
 
     one, two, home, side, other = (uid(number) for number in (1, 2, 11, 12, 21))
     member, side_member, other_member = uid(31), uid(32), uid(33)
-    old, current, step = uid(51), uid(52), uid(53)
+    old, current, late = uid(51), uid(52), uid(53)
     good_hash = "'$argon2id$v=19$m=65536,t=3,p=1$bQHtEPEqGMHjJiQyFW2GTw$ztEcMhKqwWt2xjNeylbX1Kd/VogrWKrkG+lOLSX7YYQ'"
     digest = "sha256(gen_random_uuid()::text::bytea)"
 
@@ -448,7 +448,7 @@ def test_identity_sign_in_and_permission_tables(cluster):
         factor(kind="'totp'", secret_ref="gen_random_uuid()", last_step=5),
         factor(kind="'recovery_code'", recovery_hash=good_hash),
         factor(kind="'recovery_code'", recovery_hash=good_hash, used_at="now()"),
-        challenge(id=step, tries=4),
+        challenge(tries=4),
         session(id=current),
         # Signed in 11 hours ago. Only a fixture may switch the triggers off to write an old row.
         "SET LOCAL session_replication_role = replica",
@@ -512,13 +512,12 @@ def test_identity_sign_in_and_permission_tables(cluster):
         (challenge(purpose="'reset'"), check),
         (challenge(token_hash="'\\x00'"), check),
         (challenge(pre_session_hash=f"substr({digest}, 1, 31)"), check),
-        (challenge(expires_at="now() + interval '301 seconds'"), check),
+        (challenge(expires_at="now() + interval '310 seconds'"), check),
         (challenge(expires_at="now()"), check),
         (challenge(token_hash="(SELECT token_hash FROM identity.challenge)"), unique),
         *((change("identity.challenge", values), check) for values in (
             later, "expires_at = expires_at - interval '1 second'", "purpose = 'step_up'", "tries = 3",
-            f"token_hash = {digest}", f"account_id = {two}", "consumed_at = 'infinity'",
-            "consumed_at = now() - interval '1 second'",
+            f"token_hash = {digest}", f"account_id = {two}",
         )),
         (change("identity.challenge", "consumed_at = now()") + "; "
          + change("identity.challenge", "consumed_at = NULL"), check),
@@ -527,7 +526,7 @@ def test_identity_sign_in_and_permission_tables(cluster):
         (session(token_hash=f"substr({digest}, 1, 31)"), check),
         (session(auth_level=1), check),
         (session(generation=0), check),
-        (session(expires_at="now() + interval '43201 seconds'"), check),
+        (session(expires_at="now() + interval '43210 seconds'"), check),
         (session(expires_at="now()"), check),
         (session(token_hash="(SELECT token_hash FROM identity.session LIMIT 1)"), unique),
         *((change("identity.session", f"{values} WHERE id = {current}"), check) for values in (
@@ -539,12 +538,18 @@ def test_identity_sign_in_and_permission_tables(cluster):
         (change("identity.session", "revoked_at = now()") + "; " + change("identity.session", "revoked_at = NULL"), check),
         (session(created_at="now() + interval '1 hour'", expires_at="now() + interval '13 hours'"), check),
         *((session(**{name: value}), check) for name in ("password_verified_at", "code_verified_at")
-          for value in ("'infinity'", "'-infinity'", "now() + interval '1 second'", "now() - interval '301 seconds'")),
+          for value in ("'infinity'", "'-infinity'", "now() + interval '10 seconds'", "now() - interval '310 seconds'")),
         *((rotation(**{name: value}), check) for name in ("password_verified_at", "code_verified_at")
-          for value in ("'infinity'", "'-infinity'", "now() + interval '1 second'")),
+          for value in ("'infinity'", "'-infinity'", "now() + interval '10 seconds'")),
         (rotation(expires_at="now() + interval '12 hours'"), missing),
         (rotation(account_id=two, membership_id=other_member), missing),
         (rotation() + "; " + rotation(), unique),
+        # A slow transaction cannot outlive a deadline, although now() still shows its start.
+        (challenge(id=late, expires_at="now() + interval '1 second'") + "; SELECT pg_sleep(1.1); "
+         + change("identity.challenge", f"consumed_at = now() WHERE id = {late}"), check),
+        (session(id=late, expires_at="now() + interval '1 second'") + "; SELECT pg_sleep(1.1); "
+         + session(prior_id=late, expires_at=f"(SELECT expires_at FROM identity.session WHERE id = {late})"), check),
+        ("SELECT pg_sleep(1.1); " + session(password_verified_at="now() - interval '299 seconds'"), check),
         # The membership keeps its place, and it cannot end while a session still depends on it.
         *((change("identity.membership", f"{values} WHERE id = {member}"), check) for values in (
             f"workspace_id = {side}", f"owner_id = {two}", f"principal_id = {two}", "id = gen_random_uuid()",
@@ -579,28 +584,52 @@ def test_identity_sign_in_and_permission_tables(cluster):
         f"BEGIN;\n{statement};\n\\echo code :SQLSTATE\nROLLBACK;\n" for statement, _ in refusals
     )
     tried = run(*client, "-q", input_text="\\set ON_ERROR_STOP off\n" + script, env=admin_env)
-    codes = [line.removeprefix("code ") for line in tried.stdout.splitlines()]
+    codes = [line.removeprefix("code ") for line in tried.stdout.splitlines() if line.startswith("code ")]
     assert list(zip(codes, refusals, strict=True)) == [(code, (text, code)) for text, code in refusals], tried.stderr
 
-    # Two clients: issuing a session and revoking its membership wait for each other.
+    @contextmanager
+    def held(statement):
+        """Leave the statement in an open transaction, then roll it back."""
+        with subprocess.Popen([*client, "-q"], cwd=ROOT, env=admin_env, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as holder:
+            holder.stdin.write(f"BEGIN;\n{statement};\n")
+            holder.stdin.flush()
+            wait_for("state = 'idle in transaction' AND backend_xid IS NOT NULL")
+            yield
+            holder.stdin.close()
+
+    def wait_for(state):
+        deadline = time.monotonic() + 10
+        while sql(f"SELECT count(*) FROM pg_stat_activity WHERE {state}").stdout.strip() != "1":
+            assert time.monotonic() < deadline, f"No client reached: {state}"
+
+    # Issuing a session and revoking its membership wait for each other.
     issue_other = session(account_id=two, membership_id=other_member)
     revoke_other = change("identity.membership", f"{revoke} WHERE id = {other_member}")
     for first, second in ((issue_other, revoke_other), (revoke_other, issue_other)):
-        with subprocess.Popen([*client, "-q"], cwd=ROOT, env=admin_env, text=True, stdin=subprocess.PIPE,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as holder:
-            holder.stdin.write(f"BEGIN;\n{first};\n")
-            holder.stdin.flush()
-            deadline = time.monotonic() + 10
-            waiting = "SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction' AND backend_xid IS NOT NULL"
-            while sql(waiting).stdout.strip() != "1":
-                assert time.monotonic() < deadline, "The first client did not open its transaction."
+        with held(first):
             blocked = sql(f"SET lock_timeout = '300ms'; {second}", check=False)
-            holder.stdin.close()  # Ends the client, which rolls its change back.
         assert blocked.returncode != 0 and "55P03" in blocked.stderr, blocked.stderr
+
+    # A client that starts in time but waits for the row until after the deadline is refused.
+    sql(challenge(id=late, expires_at="now() + interval '3 seconds'"))
+    consume = change("identity.challenge", f"consumed_at = now() WHERE id = {late}")
+    with held(f"SELECT FROM identity.challenge WHERE id = {late} FOR UPDATE"):
+        waiting = subprocess.Popen([*client, "-v", "VERBOSITY=verbose", "-c", consume], cwd=ROOT, env=admin_env,
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        wait_for("wait_event_type = 'Lock'")
+        assert sql(f"SELECT expires_at > now() FROM identity.challenge WHERE id = {late}").stdout.strip() == "t"
+        time.sleep(3)
+    _, refused = waiting.communicate(timeout=20)
+    assert waiting.returncode != 0 and "challenge_check1" in refused, refused
+    sql(f"DELETE FROM identity.challenge WHERE id = {late}")
 
     # Forward moves still work, and nothing above left a change behind.
     sql(change(setting, "ipo_lot_cap = 1") + "; " + change(setting, "ipo_lot_cap = NULL"))
-    sql(change("identity.challenge", "tries = 5, consumed_at = now()"))
+    sql(change("identity.challenge", "tries = 5, consumed_at = 'infinity'"))
+    # The database replaces the time that the caller sent.
+    stamped = sql("SELECT consumed_at BETWEEN created_at AND clock_timestamp() FROM identity.challenge")
+    assert stamped.stdout.strip() == "t"
     sql(change("identity.factor", "last_step = 6 WHERE kind = 'totp'"))
     sql(change("identity.session", f"seen_at = GREATEST(seen_at, now()) WHERE id = {current}"))
     sql(rotation())
