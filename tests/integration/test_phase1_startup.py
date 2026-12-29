@@ -362,3 +362,193 @@ def test_identity_parent_migration(cluster):
         stale = run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env, check=False)
         assert stale.returncode != 0 and "Recreate the synthetic database" in stale.stderr, stale.stderr
         sql(f"ALTER TABLE {table} OWNER TO pip_schema_owner")
+
+
+@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
+def test_identity_sign_in_and_permission_tables(cluster):
+    _, _, migration_env, client, admin_env = cluster
+    run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env)
+
+    def sql(statement, *, check=True):
+        return run(*client, "-v", "VERBOSITY=verbose", "-c", statement, env=admin_env, check=check)
+
+    # Owner, forced row security, policy count, then any access for the two login roles or PUBLIC.
+    tables = sql("""
+        SELECT c.oid::regclass, pg_get_userbyid(relowner), relrowsecurity AND relforcerowsecurity,
+               (SELECT count(*) FROM pg_policy WHERE polrelid = c.oid),
+               has_table_privilege('pip_api', c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+               OR has_table_privilege('pip_migrator', c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+        FROM pg_class AS c WHERE relkind = 'r' AND relnamespace IN ('identity'::regnamespace, 'policy'::regnamespace)
+        ORDER BY 1::text
+    """).stdout.splitlines()
+    names = ["account", "challenge", "factor", "membership", "owner_setting", "session", "workspace"]
+    names = [f"identity.{name}" for name in names] + ["policy.control", 'policy."grant"']
+    assert sorted(tables) == sorted(f"{name}|pip_schema_owner|t|0|f" for name in names)
+    routines = sql("""
+        SELECT bool_or(has_function_privilege('pip_api', oid, 'EXECUTE')),
+               has_schema_privilege('pip_api', 'policy', 'USAGE')
+        FROM pg_proc WHERE pronamespace IN ('identity'::regnamespace, 'policy'::regnamespace)
+    """)
+    assert routines.stdout.strip() == "f|f"
+
+    def uid(number):
+        return f"'00000000-0000-4000-8000-{number:012}'"
+
+    one, two, home, side, other = (uid(number) for number in (1, 2, 11, 12, 21))
+    member, side_member, other_member = uid(31), uid(32), uid(33)
+    good_hash = "'$argon2id$v=19$m=65536,t=3,p=1$bQHtEPEqGMHjJiQyFW2GTw$ztEcMhKqwWt2xjNeylbX1Kd/VogrWKrkG+lOLSX7YYQ'"
+    digest = "sha256(gen_random_uuid()::text::bytea)"
+
+    def insert(table, **values):
+        columns = ", ".join(values)
+        return f"INSERT INTO {table} ({columns}) VALUES ({', '.join(map(str, values.values()))})"
+
+    def scoped(table, owner=one, workspace=home, **values):
+        return insert(table, id="gen_random_uuid()", owner_id=owner, workspace_id=workspace, **values)
+
+    def membership(**values):
+        return insert("identity.membership", **{
+            "id": "gen_random_uuid()", "owner_id": one, "workspace_id": home,
+            "principal_id": one, "role": "'owner'", "state": "'active'", **values,
+        })
+
+    def factor(**values):
+        return insert("identity.factor", id="gen_random_uuid()", account_id=one, **values)
+
+    def challenge(**values):
+        return insert("identity.challenge", **{
+            "id": "gen_random_uuid()", "account_id": one, "token_hash": digest, "pre_session_hash": digest,
+            "purpose": "'sign_in'", "expires_at": "now() + interval '5 minutes'", **values,
+        })
+
+    def session(**values):
+        return insert("identity.session", **{
+            "id": "gen_random_uuid()", "account_id": one, "membership_id": member, "token_hash": digest,
+            "auth_level": 2, "generation": 1, "password_verified_at": "now()", "code_verified_at": "now()",
+            "seen_at": "now()", "expires_at": "now() + interval '12 hours'", **values,
+        })
+
+    def grant(**values):
+        return scoped('policy."grant"', **{
+            "purpose": "'daily_prices'", "target_kind": "'ingest.source'", "target_ref": uid(41),
+            "valid_from": "now()", **values,
+        })
+
+    sql(";".join([
+        insert("identity.account", id=one, login="'owner-iris@example.invalid'", password_hash=good_hash, state="'active'"),
+        insert("identity.account", id=two, login="'owner-two@example.invalid'", password_hash=good_hash, state="'active'"),
+        insert("identity.workspace", id=home, owner_id=one, name="'Home'", state="'active'", finance_home="true"),
+        insert("identity.workspace", id=side, owner_id=one, name="'Side'", state="'active'"),
+        insert("identity.workspace", id=other, owner_id=two, name="'Other'", state="'active'", finance_home="true"),
+        membership(id=member),
+        membership(id=side_member, workspace_id=side, state="'revoked'", revoked_at="now()"),
+        membership(id=other_member, owner_id=two, workspace_id=other, principal_id=two),
+        scoped("identity.owner_setting"),
+        factor(kind="'totp'", secret_ref="gen_random_uuid()", last_step=5),
+        factor(kind="'recovery_code'", recovery_hash=good_hash),
+        factor(kind="'recovery_code'", recovery_hash=good_hash, used_at="now()"),
+        challenge(tries=5),
+        session(),
+        session(password_verified_at="now() - interval '1 hour'"),
+        scoped("policy.control"),
+        grant(principal_id=one),
+        grant(principal_id=one, revision=2),
+        grant(service_key="'price_reader'"),
+    ]))
+    defaults = sql("""
+        SELECT stock_cap_inr, reserve_months, cash_expiry_days, ipo_cap_inr IS NULL AND ipo_lot_cap IS NULL,
+               time_zone, expense_policy_confirmed OR ipo_policy_confirmed, revision FROM identity.owner_setting
+    """)
+    assert defaults.stdout.strip() == "3000.00|3|35|t|Asia/Kolkata|f|1"
+    control = sql("SELECT stopped, kill_generation, privacy_generation, authority_generation FROM policy.control")
+    assert control.stdout.strip() == "t|1|1|1"
+
+    def change(table, values):
+        return f"UPDATE {table} SET {values}"
+
+    setting = "identity.owner_setting"
+    check, unique, missing = "23514", "23505", "23503"
+    refusals = (
+        (membership(), unique),
+        (membership(owner_id=two, workspace_id=other), check),
+        (membership(owner_id=two, workspace_id=home, principal_id=two), missing),
+        (membership(owner_id=two, workspace_id=other, principal_id=two, role="'guest'"), check),
+        (change("identity.membership", "state = 'revoked'"), check),
+        (change("identity.membership", "revoked_at = now() WHERE state = 'active'"), check),
+        (scoped(setting, workspace=side), unique),
+        (f"DELETE FROM {setting}; " + scoped(setting, workspace=side), missing),
+        (f"DELETE FROM {setting}; " + scoped(setting, workspace=side, finance_home="false"), check),
+        (change("identity.workspace", f"finance_home = false WHERE id = {home}"), missing),
+        *((change(setting, values), check) for values in (
+            "stock_cap_inr = 3000.01", "stock_cap_inr = 0", "stock_cap_inr = 'NaN'",
+            "ipo_cap_inr = 0", "ipo_cap_inr = 'NaN'", "ipo_lot_cap = 0", "reserve_months = -1",
+            "cash_expiry_days = 0", "time_zone = ' '", "revision = 0",
+        )),
+        (factor(kind="'totp'", secret_ref="gen_random_uuid()", last_step=6), unique),
+        (factor(kind="'totp'", secret_ref="gen_random_uuid()", revoked_at="now()"), check),
+        (factor(kind="'totp'", last_step=6, revoked_at="now()"), check),
+        (factor(kind="'totp'", secret_ref="gen_random_uuid()", last_step=6, recovery_hash=good_hash), check),
+        (factor(kind="'totp'", secret_ref="gen_random_uuid()", last_step=6, used_at="now()", revoked_at="now()"), check),
+        (factor(kind="'recovery_code'"), check),
+        (factor(kind="'recovery_code'", recovery_hash="'A plain code'"), check),
+        (factor(kind="'recovery_code'", recovery_hash=good_hash, last_step=1), check),
+        (factor(kind="'recovery_code'", recovery_hash=good_hash, secret_ref="gen_random_uuid()"), check),
+        (factor(kind="'sms'", secret_ref="gen_random_uuid()", last_step=1), check),
+        (challenge(tries=6), check),
+        (challenge(tries=-1), check),
+        (challenge(purpose="'reset'"), check),
+        (challenge(token_hash="'\\x00'"), check),
+        (challenge(pre_session_hash=f"substr({digest}, 1, 31)"), check),
+        (challenge(expires_at="now() + interval '301 seconds'"), check),
+        (challenge(expires_at="now()"), check),
+        (change("identity.challenge", "token_hash = sha256('a')") + "; " + challenge(token_hash="sha256('a')"), unique),
+        (session(membership_id=other_member), missing),
+        (session(token_hash=f"substr({digest}, 1, 31)"), check),
+        (session(auth_level=1), check),
+        (session(generation=0), check),
+        (session(expires_at="now() + interval '43201 seconds'"), check),
+        (session(expires_at="now()"), check),
+        (session(token_hash="(SELECT token_hash FROM identity.session LIMIT 1)"), unique),
+        (scoped("policy.control"), unique),
+        *((scoped("policy.control", workspace=side, **{name: 0}), check)
+          for name in ("kill_generation", "privacy_generation", "authority_generation", "revision")),
+        *((change("policy.control", f"{name} = 9") + "; " + change("policy.control", f"{name} = 8"), check)
+          for name in ("kill_generation", "privacy_generation", "authority_generation")),
+        (grant(principal_id=one), unique),
+        (grant(service_key="'price_reader'"), unique),
+        (grant(), check),
+        (grant(principal_id=one, service_key="'price_reader'", revision=3), check),
+        (grant(service_key="'Price reader'"), check),
+        (grant(principal_id=one, revision=3, purpose="''"), check),
+        (grant(principal_id=one, revision=3, target_kind="'a b'"), check),
+        (grant(principal_id=one, revision=3, expires_at="now()"), check),
+    )
+    # One client runs them all. Each prints the error code of its last statement.
+    script = "".join(
+        f"BEGIN;\n{statement};\n\\echo code :SQLSTATE\nROLLBACK;\n" for statement, _ in refusals
+    )
+    tried = run(*client, "-q", input_text="\\set ON_ERROR_STOP off\n" + script, env=admin_env)
+    codes = [line.removeprefix("code ") for line in tried.stdout.splitlines()]
+    assert list(zip(codes, refusals, strict=True)) == [(code, (text, code)) for text, code in refusals], tried.stderr
+
+    # Forward moves still work, and nothing above left a change behind.
+    sql(change("policy.control", "kill_generation = 2, privacy_generation = 2, authority_generation = 2, stopped = false"))
+    counts = sql("""
+        SELECT (SELECT count(*) FROM identity.membership), (SELECT count(*) FROM identity.owner_setting),
+               (SELECT count(*) FROM identity.factor), (SELECT count(*) FROM identity.challenge),
+               (SELECT count(*) FROM identity.session), (SELECT count(*) FROM policy.control),
+               (SELECT count(*) FROM policy."grant")
+    """)
+    assert counts.stdout.strip() == "3|1|3|1|2|1|3"
+
+    # Every foreign key starts an index, so a parent change never scans a child table.
+    bare = sql("""
+        SELECT conrelid::regclass, conname FROM pg_constraint AS k
+        WHERE contype = 'f' AND connamespace IN ('identity'::regnamespace, 'policy'::regnamespace)
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_index AS i WHERE i.indrelid = k.conrelid
+              AND (i.indpred IS NULL OR pg_get_expr(i.indpred, i.indrelid) = '(principal_id IS NOT NULL)')
+              AND (i.indkey::int2[])[0] = ANY (k.conkey)
+          )
+    """)
+    assert bare.stdout.strip() == ""
