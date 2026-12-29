@@ -254,3 +254,76 @@ def test_health_refuses_requests_after_postgres_stops(cluster, tmp_path):
         run(PATCHED_BIN / "pg_ctl.exe", "stop", "-D", tmp_path / "data", "-m", "fast", "-w")
         assert_port_closed(DB_PORT)
         assert health() == (503, b'{"status":"unavailable"}')
+
+
+@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
+def test_identity_parent_migration(cluster):
+    _, api_env, migration_env, client, admin_env = cluster
+    run(sys.executable, "-m", "alembic", "upgrade", "0001_identity_parents", env=migration_env)
+
+    def sql(statement, *, check=True):
+        return run(*client, "-v", "VERBOSITY=verbose", "-c", statement, env=admin_env, check=check)
+
+    names = sql(
+        "SELECT tablename, tableowner FROM pg_catalog.pg_tables "
+        "WHERE schemaname = 'identity' ORDER BY tablename"
+    )
+    assert names.stdout.splitlines() == ["account|pip_migrator", "workspace|pip_migrator"]
+    assert sql("SELECT count(*) FROM identity.account").stdout.strip() == "0"
+
+    first = "00000000-0000-4000-8000-000000000001"
+    second = "00000000-0000-4000-8000-000000000002"
+    workspace = "00000000-0000-4000-8000-000000000011"
+    sql(f"""
+        INSERT INTO identity.account (id, login, password_hash, state)
+        VALUES ('{first}', 'owner-one@example.invalid', 'fixture-hash', 'active'),
+               ('{second}', 'owner-two@example.invalid', 'fixture-hash', 'active');
+        INSERT INTO identity.workspace (id, owner_id, name, state, finance_home)
+        VALUES ('{workspace}', '{first}', 'First home', 'active', true),
+               (gen_random_uuid(), '{second}', 'Second home', 'active', true);
+    """)
+
+    for statement, sqlstate in (
+        (
+            "INSERT INTO identity.account (id, login, password_hash, state) VALUES "
+            "(gen_random_uuid(), 'OWNER-ONE@example.invalid', 'fixture-hash', 'active')",
+            "23505",
+        ),
+        (
+            "INSERT INTO identity.workspace (id, owner_id, name, state, finance_home) VALUES "
+            f"(gen_random_uuid(), '{first}', 'Extra home', 'active', true)",
+            "23505",
+        ),
+        (
+            "INSERT INTO identity.workspace (id, owner_id, name, state) VALUES "
+            "(gen_random_uuid(), gen_random_uuid(), 'Unknown owner', 'active')",
+            "23503",
+        ),
+        (f"UPDATE identity.workspace SET owner_id = '{second}', finance_home = false WHERE id = '{workspace}'", "23514"),
+        (f"UPDATE identity.account SET credential_generation = 0 WHERE id = '{first}'", "23514"),
+    ):
+        result = sql(statement, check=False)
+        assert result.returncode != 0 and sqlstate in result.stderr, result.stderr
+
+    assert sql(f"SELECT owner_id FROM identity.workspace WHERE id = '{workspace}'").stdout.strip() == first
+    assert sql("SELECT count(*) FROM identity.workspace").stdout.strip() == "2"
+
+    privileges = sql("""
+        SELECT has_schema_privilege('pip_api', 'identity', 'USAGE'),
+               has_table_privilege('pip_api', 'identity.account', 'SELECT'),
+               has_table_privilege('pip_api', 'identity.workspace', 'SELECT')
+    """)
+    assert privileges.stdout.strip() == "f|f|f"
+
+    api_client = client.copy()
+    api_client[api_client.index("-U") + 1] = "pip_api"
+    api_login = {**api_env, "PGPASSWORD": api_env["PIP_PHASE1_DB_PASSWORD"]}
+    for selection in ("password_hash FROM identity.account", "owner_id FROM identity.workspace"):
+        denied = run(*api_client, "-v", "VERBOSITY=verbose", "-c", f"SELECT {selection}",
+                     env=api_login, check=False)
+        assert denied.returncode != 0 and "42501" in denied.stderr, denied.stderr
+
+    run(sys.executable, "-m", "alembic", "downgrade", "base", env=migration_env)
+    assert sql("SELECT to_regnamespace('identity') IS NULL").stdout.strip() == "t"
+    run(sys.executable, "-m", "alembic", "upgrade", "0001_identity_parents", env=migration_env)
+    assert sql("SELECT count(*) FROM identity.workspace").stdout.strip() == "0"
