@@ -12,7 +12,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DB_PORT = 8080
+DB_PORT = int(os.environ.get("PIP_PHASE1_DB_PORT", "8080"))
 API_PORT = 8000
 DATABASE = "pip_phase1_synthetic"
 ADMIN = "pip_fixture_admin"

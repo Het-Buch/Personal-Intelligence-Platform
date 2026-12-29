@@ -7,8 +7,8 @@ import secrets
 from threading import Lock
 from unicodedata import normalize
 
-from argon2 import PasswordHasher, extract_parameters
-from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError, VerifyMismatchError
 
 
 log = logging.getLogger("uvicorn.error")
@@ -18,7 +18,8 @@ RECOVERY_MARKS = "23456789BCDFGHJKMNPQRSTVWXYZ"
 # About 0.4 seconds a check on the owner's laptop.
 _hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=1)
 _DECOY = _hasher.hash(secrets.token_hex())
-_APPROVED = extract_parameters(_DECOY)
+# The exact text, because the library's own reader accepts looser forms.
+_APPROVED = re.compile(re.escape(_DECOY.rsplit("$", 2)[0]) + "[$][A-Za-z0-9+/]{22}[$][A-Za-z0-9+/]{43}")
 # ponytail: one check at a time holds memory to 64 MiB. Raise it when people wait to sign in.
 _one_check = Lock()
 
@@ -56,13 +57,6 @@ def _usable(password: str) -> str | None:
     return password if 15 <= len(password) <= 1024 else None
 
 
-def _approved(stored: str) -> bool:
-    try:
-        return extract_parameters(stored) == _APPROVED
-    except InvalidHashError:
-        return False
-
-
 def hash_password(password: str) -> str:
     password = _usable(password)
     if password is None:
@@ -79,7 +73,7 @@ def verify_password(stored: str | None, password: str) -> bool:
     password = _usable(password)
     if password is None:
         return False
-    if stored is not None and not _approved(stored):
+    if stored is not None and not _APPROVED.fullmatch(stored):
         log.error("A stored password hash has an unapproved form or cost.")
         stored = None
     try:

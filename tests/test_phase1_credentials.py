@@ -93,7 +93,10 @@ def test_only_the_approved_cost_is_ever_run(caplog):
     stored = credentials.hash_password(password)
     costly = PasswordHasher(time_cost=3, memory_cost=72 * 1024, parallelism=1).hash(password)
     damaged = stored[:-43] + "!" * 43
-    for bad in (costly, damaged, stored[:-1], stored.replace("argon2id", "argon2i"), "garbage"):
+    accented = stored[:-43] + "\u00e9" + stored[-42:]
+    two_costs = stored.replace("m=65536", "m=99999999,m=65536")
+    odd_ending = stored[:-1] + "B"
+    for bad in (costly, damaged, accented, two_costs, odd_ending, stored[:-1], stored.replace("argon2id", "argon2i"), "garbage"):
         caplog.clear()
         assert not credentials.verify_password(bad, password)
         assert "stored password hash" in caplog.text and bad not in caplog.text
