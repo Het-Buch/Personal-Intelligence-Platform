@@ -1,6 +1,8 @@
+from base64 import b32encode
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import http.client
 import os
@@ -8,7 +10,9 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+from threading import Barrier
 import time
+from uuid import uuid4
 
 from argon2 import PasswordHasher
 import pytest
@@ -703,8 +707,8 @@ def test_identity_owner_scope(cluster):
     locked, add = "binder_lock binder_read", "identity_add"
     assert sorted(tables) == sorted(f"{name}|pip_schema_owner|t|{policies}" for name, policies in {
         "identity.account": f"{locked} {add} identity_read", "identity.auth_failure": "identity_all",
-        "identity.challenge": "", "identity.factor": add, "identity.membership": f"{locked} {add}",
-        "identity.owner_setting": f"{add} scope_read", "identity.session": locked,
+        "identity.challenge": "", "identity.factor": f"{add} identity_read", "identity.membership": f"{locked} {add}",
+        "identity.owner_setting": f"{add} scope_read", "identity.session": locked, "identity.setup_approval": "identity_all",
         "identity.transaction_scope": "binder_add binder_read", "identity.workspace": f"binder_read {add}",
         "policy.control": f"{locked} {add}", 'policy."grant"': locked, "runtime.audit_event": f"{add} scope_add",
         "runtime.job": f"{locked} scope_read", "runtime.schedule": "",
@@ -733,16 +737,19 @@ def test_identity_owner_scope(cluster):
     audit = columns("runtime.audit_event", "correlation_id id outcome reason_code target_token use_case")
     lockable = ("identity.account", "identity.membership", "identity.session", "policy.control", 'policy."grant"',
                 "runtime.job")
-    routines = [f"identity.{name}" for name in ("clear_attempt", "create_first_owner", "reserve_attempt", "setup_is_open")]
+    routines = [f"identity.{name}" for name in (
+        "clear_attempt", "create_first_owner", "open_setup", "reserve_attempt", "secret_is_linked", "setup_is_approved",
+        "setup_is_open")]
     expected = {
         ("pip_setup", "USAGE"): ["identity"],
         ("pip_setup", "EXECUTE"): routines,
         ("pip_identity", "USAGE"): ["identity", "policy", "runtime"],
         ("pip_identity", "EXECUTE"): routines,
-        ("pip_identity", "SELECT"): ["identity.account.id", "identity.auth_failure"],
-        ("pip_identity", "DELETE"): ["identity.auth_failure"],
+        ("pip_identity", "SELECT"): ["identity.account.id", "identity.auth_failure", "identity.factor.secret_ref",
+                                     "identity.setup_approval"],
+        ("pip_identity", "DELETE"): ["identity.auth_failure", "identity.setup_approval"],
         ("pip_identity", "INSERT"): [
-            "identity.auth_failure",
+            "identity.auth_failure", "identity.setup_approval.proof_hash",
             *columns("identity.account", "id login password_hash state"),
             *columns("identity.workspace", "finance_home id name owner_id state"),
             *columns("identity.membership", "id owner_id principal_id role state workspace_id"),
@@ -1188,7 +1195,7 @@ def test_identity_owner_scope(cluster):
 
 
 @pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
-def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path):
+def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path, capsys):
     _, _, migration_env, client, admin_env = cluster
     run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env)
 
@@ -1199,24 +1206,31 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path):
     run(*client, input_text=f"ALTER ROLE pip_setup PASSWORD '{password}'", env=admin_env)
     monkeypatch.setenv("PIP_PHASE1_SETUP_PASSWORD", password)
     monkeypatch.setenv("PIP_PHASE1_DB_PORT", str(DB_PORT))
-    setup_login = {**admin_env, "PGPASSWORD": password}
-    setup_client = [*client, "-U", "pip_setup"]
     # The real cost is checked in the credential tests. This one keeps the run short.
     monkeypatch.setattr(credentials, "_hasher", PasswordHasher(time_cost=1, memory_cost=8, parallelism=1))
 
     # Secrets go to Windows under a test name. Each one saved is removed at the end.
     monkeypatch.setattr(secret_store, "PREFIX", f"PIP test {secrets.token_hex(4)}")
-    saved, shown_secrets = set(), []
+    saved, shown_secrets, secret_of = set(), [], {}
     save, address = secret_store.save, credentials.authenticator_address
+
+    def record_address(login, secret):
+        shown_secrets.append(secret)
+        secret_of[login] = secret
+        return address(login, secret)
+
     monkeypatch.setattr(secret_store, "save", lambda name, secret: (saved.add(name), save(name, secret)))
-    monkeypatch.setattr(credentials, "authenticator_address",
-                        lambda login, secret: (shown_secrets.append(secret), address(login, secret))[1])
+    monkeypatch.setattr(credentials, "authenticator_address", record_address)
 
     def stored(name):
         try:
             return secret_store.load(name)
         except LookupError:
             return None
+
+    def kept_secrets():
+        """Name the authenticator secrets that are in Windows now."""
+        return {name for name in saved if name.startswith("authenticator/") and stored(name)}
 
     engine = create_database_engine(SETUP_ROLE)
     mailbox, login, chosen = "Owner.One@gmail.com", "ownerone@gmail.com", "a made-up phrase for tests"
@@ -1225,22 +1239,39 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path):
     def clock():
         return time.time() + clock_offset
 
-    def code(secret, ago=0):
-        if ago < 0 and clock() % 30 > 25:
-            time.sleep(30.2 - clock() % 30)  # The next step would make a future code valid.
-        return credentials._authenticator_code(secret, int(clock()) // 30 - ago)
+    def step_now():
+        """Return the current step with at least 5 seconds of it left."""
+        if time.time() % 30 > 25:
+            time.sleep(30.2 - time.time() % 30)
+        return int(time.time()) // 30
+
+    def code(secret=None, ago=0):
+        return credentials._authenticator_code(shown_secrets[-1] if secret is None else secret, step_now() - ago)
+
+    def answer(source):
+        """Give the next answer. A callable one is worked out when it is asked for."""
+        value = next(source)
+        return value() if callable(value) else value
 
     def enrol(answers, hidden, shown=None):
-        """Give the answers in order. A callable answer is worked out when it is asked for."""
         answers, hidden, shown = iter(answers), iter(hidden), [] if shown is None else shown
-
-        def answer(source):
-            value = next(source)
-            return value() if callable(value) else value
-
         setup.enrol(engine, lambda _: answer(answers), lambda _: answer(hidden), shown.append, clock)
         assert next(answers, None) is None and next(hidden, None) is None
         return shown
+
+    def command(*arguments, answers=(), hidden=()):
+        """Run the command as the owner types it. Return its exit code and what it printed."""
+        answers, hidden = iter(answers), iter(hidden)
+        with monkeypatch.context() as typed:
+            typed.setattr(sys, "argv", ["app.setup", *arguments])
+            typed.setattr(sys.stdin, "isatty", lambda: True)
+            typed.setattr(sys.stdout, "isatty", lambda: True)
+            typed.setattr(setup, "just_fix_windows_console", lambda: None)
+            typed.setattr("builtins.input", lambda _: answer(answers))
+            typed.setattr(setup, "getpass", lambda _: answer(hidden))
+            capsys.readouterr()
+            result = setup.main()
+        return result, *capsys.readouterr()
 
     def failures():
         return int(sql("SELECT count(*) FROM identity.auth_failure").stdout)
@@ -1250,10 +1281,44 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path):
             SELECT (SELECT count(*) FROM identity.account), (SELECT count(*) FROM identity.workspace),
                    (SELECT count(*) FROM identity.membership), (SELECT count(*) FROM identity.owner_setting),
                    (SELECT count(*) FROM identity.factor), (SELECT count(*) FROM policy.control),
-                   (SELECT count(*) FROM runtime.audit_event)
+                   (SELECT count(*) FROM runtime.audit_event), (SELECT count(*) FROM identity.setup_approval)
         """).stdout.strip()
 
-    nothing = "0|0|0|0|0|0|0"
+    def start_again():
+        """Remove the made-up owner and open setup. Return the new setup secret."""
+        sql("TRUNCATE identity.account CASCADE; TRUNCATE identity.auth_failure, identity.setup_approval")
+        for name in kept_secrets():
+            secret_store.remove(name)
+        return setup.new_setup_secret(engine)
+
+    good_hash = credentials.hash_password(chosen)
+    hashes = [credentials.hash_password(one) for one in credentials.new_recovery_codes()]
+
+    def activate(setup_secret, on=None, **changes):
+        """Call the routine with bound values, as the program does. Return how it was refused, or None."""
+        values = {
+            "proof": setup._proof(setup_secret), "login": login, "password_hash": good_hash, "reference": uuid4(),
+            "step": changes["step"] if "step" in changes else step_now(), "recovery": hashes, "deadline": datetime.now(UTC) + timedelta(minutes=1), **changes,
+        }
+        try:
+            setup._call(on or engine, "create_first_owner", *values.values())
+        except DBAPIError as error:
+            return error.orig.sqlstate, error.orig.diag.message_primary
+
+    @contextmanager
+    def locked(name):
+        """Hold one of the two setup locks, so that a call for it waits."""
+        lock = f"SELECT pg_advisory_xact_lock(hashtextextended('identity.{name}', 0)), pg_current_xact_id()"
+        with held(client, admin_env, sql, lock):
+            yield
+
+    waiting = "wait_event_type = 'Lock' AND usename = 'pip_setup'"
+    unapproved = ("28000", "The setup secret was used, replaced or has expired")
+    late_qr, late_code = ("28000", "The QR has expired"), ("28000", "The authenticator code has expired")
+    closed, few_codes = ("55000", "Setup is closed"), ("23514", "Ten recovery codes are needed")
+    snapshot = ("25001", "Use a read committed transaction")
+    nothing, approved, owner_only = "0|0|0|0|0|0|0|0", "0|0|0|0|0|0|0|1", "1|1|1|1|11|1|1|0"
+    pool = ThreadPoolExecutor(8)
     try:
         # Bad starts create nothing. Only a wrong setup secret counts as a failed try.
         for answers, message in (
@@ -1265,163 +1330,235 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path):
         assert failures() == 0
         with pytest.raises(setup.SetupRefused, match="wrong or has expired"):
             enrol([mailbox, "yes"], ["no secret was made"])
-        first = setup.new_setup_secret(clock())
-        second = setup.new_setup_secret(clock())
+        first, second = setup.new_setup_secret(engine), setup.new_setup_secret(engine)
         for wrong in (first, "", "BBBBB-BBBBB-BBBBB"):
             with pytest.raises(setup.SetupRefused, match="wrong or has expired"):
                 enrol([mailbox, "yes"], [wrong])
-        clock_offset = setup.SETUP_SECONDS + 1
+        age_approval = "UPDATE identity.setup_approval SET created_at = created_at - interval '15 minutes'"
+        sql(age_approval)
         with pytest.raises(setup.SetupRefused, match="wrong or has expired"):
             enrol([mailbox, "yes"], [second])
-        clock_offset = 0
-        # The sixth try is refused although its secret is right. A restart or another address does not help.
+        # The sixth try is refused before its secret is read. A restart or another address does not help.
         assert failures() == 5
         engine.dispose()
         engine = create_database_engine(SETUP_ROLE)
         for address_used in (mailbox, "someone.else@gmail.com"):
             with pytest.raises(setup.SetupRefused, match="Too many"):
                 enrol([address_used, "yes"], [])
-        assert failures() == 5 and rows() == nothing
+        assert failures() == 5 and rows() == approved
         kept = sql("SELECT encode(login_key, 'hex') || encode(source_key, 'hex') FROM identity.auth_failure").stdout
         assert sha256(login.encode()).hexdigest() not in kept and login not in kept
         # The limit ends by itself. Tries made at the same moment cannot pass it together.
         sql("UPDATE identity.auth_failure SET created_at = created_at - interval '15 minutes'")
-        with ThreadPoolExecutor(8) as pool:
-            tries = list(pool.map(lambda _: setup._call(engine, "reserve_attempt", b"l" * 32, b"s" * 32), range(8)))
+        tries = list(pool.map(lambda _: setup._call(engine, "reserve_attempt", b"l" * 32, b"s" * 32), range(8)))
         assert len([one for one in tries if one]) == 5 and failures() == 5
         for login_key, source_key, allowed in ((b"l", b"t", False), (b"m", b"s", False), (b"m", b"t", True)):
             assert bool(setup._call(engine, "reserve_attempt", login_key * 32, source_key * 32)) is allowed
-        sql("TRUNCATE identity.auth_failure")
 
-        # The database refuses an old code last, so nothing stays in either store.
-        proved_step = credentials.proved_step
-        monkeypatch.setattr(credentials, "proved_step", lambda *_: int(time.time()) // 30 - 2)
-        names = set(saved)
-        with pytest.raises(DBAPIError) as refused:
-            enrol([mailbox, "yes", "123456"], [second, chosen, chosen])
-        monkeypatch.setattr(credentials, "proved_step", proved_step)
-        assert refused.value.orig.sqlstate == "28000" and chosen not in str(refused.value) and login not in str(refused.value)
-        (name,) = saved - names
-        assert stored(name) is None and stored(setup.SETUP_SECRET) and rows() == nothing
-        sql("TRUNCATE identity.auth_failure")
+        # The routine keeps its own rules for any caller of the setup login. A refusal keeps the approval.
+        approval = start_again()
+        now = datetime.now(UTC)
+        for changes, refusal in (
+            ({"recovery": hashes[:9]}, few_codes), ({"recovery": [*hashes[:9], hashes[0]]}, few_codes),
+            ({"recovery": [*hashes, hashes[0]]}, few_codes), ({"recovery": []}, few_codes),
+            ({"proof": b"another"}, unapproved), ({"proof": None}, unapproved),
+            ({"proof": sha256(setup._proof(approval)).digest()}, unapproved),
+            ({"deadline": None}, late_qr), ({"deadline": now - timedelta(seconds=1)}, late_qr),
+            ({"deadline": now + timedelta(minutes=8)}, late_qr),
+        ):
+            assert activate(approval, **changes) == refusal, changes
+        for steps in (-2, 1):  # Each step is worked out just before its call, so it cannot become a good one.
+            assert activate(approval, step=step_now() + steps) == late_code
+        assert activate(approval, step=None)[0] == "23514"
+        older = engine.execution_options(isolation_level="REPEATABLE READ")
+        assert activate(approval, on=older) == snapshot
+        for routine, *values in (("open_setup", b"x"), ("secret_is_linked", uuid4()), ("reserve_attempt", b"x", b"x")):
+            with pytest.raises(DBAPIError, match="Use a read committed transaction"):
+                setup._call(older, routine, *values)
+        assert_refused([*client, "-U", "pip_setup"], {**admin_env, "PGPASSWORD": password}, [(text, "42501") for text in (
+            "SELECT * FROM identity.account", "SELECT * FROM identity.factor", "SELECT * FROM identity.auth_failure",
+            "SELECT * FROM identity.setup_approval", "DELETE FROM identity.auth_failure",
+            "UPDATE identity.setup_approval SET created_at = now()", "SET ROLE pip_identity",
+        )])
+        assert rows() == approved
 
-        # The routine keeps its own rules for any caller of the setup login.
-        good_hash = credentials.hash_password(chosen)
-        hashes = [f"'{credentials.hash_password(one)}'" for one in credentials.new_recovery_codes()]
+        # A deadline that passes while the routine waits refuses the setup. The other two proofs are still good.
+        for ages, changes, refusal in (
+            (None, {"deadline": lambda: datetime.now(UTC) + timedelta(seconds=2)}, late_qr),
+            (f"{age_approval} + interval '2 seconds'", {}, unapproved),
+        ):
+            approval = start_again()
+            step = step_now()
+            with locked("create_first_owner"):
+                if ages:
+                    sql(ages)
+                call = pool.submit(activate, approval, step=step, **{name: value() for name, value in changes.items()})
+                wait_for(sql, waiting)
+                time.sleep(2.2)
+            assert call.result(20) == refusal and rows() == approved
+        approval, step = start_again(), int(time.time()) // 30 - 1
+        with locked("create_first_owner"):
+            call = pool.submit(activate, approval, step=step)
+            wait_for(sql, waiting)
+            time.sleep(max(0, (step + 2) * 30 - time.time() + 0.5))
+        assert call.result(20) == late_code and rows() == approved
 
-        def create(step="floor(extract(epoch FROM clock_timestamp()) / 30)::bigint", recovery=hashes):
-            return (f"SELECT identity.create_first_owner('{login}', '{good_hash}', gen_random_uuid(), {step}, "
-                    f"ARRAY[{', '.join(recovery)}]::text[])")
+        # The approval ends after the program accepted it. No owner, factor or stored secret is left.
+        for end_approval in (lambda: setup.new_setup_secret(engine), lambda: sql(age_approval)):
+            approval = start_again()
 
-        now_step = "floor(extract(epoch FROM clock_timestamp()) / 30)::bigint"
-        assert_refused(setup_client, setup_login, (
-            (create(recovery=hashes[:9]), "23514"), (create(recovery=[*hashes[:9], hashes[0]]), "23514"),
-            (create(recovery=[*hashes, hashes[0]]), "23514"), (create(recovery=[]), "23514"),
-            (create(step="NULL"), "23514"), (create(step=f"{now_step} - 2"), "28000"), (create(step=f"{now_step} + 1"), "28000"),
-            (f"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; {create()}", "25001"),
-            ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT identity.reserve_attempt(NULL, NULL)", "25001"),
-            ("SELECT * FROM identity.account", "42501"), ("SELECT * FROM identity.auth_failure", "42501"),
-            ("DELETE FROM identity.auth_failure", "42501"), ("SET ROLE pip_identity", "42501"),
-            (create() + "; " + create(), "55000"),
-        ))
-        assert rows() == nothing
+            def code_after_the_end():
+                end_approval()
+                return code()
 
-        # A second setup waits for the first one and is then refused.
-        with held(setup_client, setup_login, sql, create()) as holder:
-            waiting = subprocess.Popen([*setup_client, "-v", "VERBOSITY=verbose", "-c", create()], cwd=ROOT,
-                                       env=setup_login, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            wait_for(sql, "wait_event_type = 'Lock'")
-            holder.stdin.write("COMMIT;\n")
-            holder.stdin.flush()
-            _, refusal = waiting.communicate(timeout=20)
-        assert waiting.returncode != 0 and "55000" in refusal, refusal
-        assert rows() == "1|1|1|1|11|1|1"
-        sql("TRUNCATE identity.account CASCADE")
+            with pytest.raises(DBAPIError) as refused:
+                enrol([mailbox, "yes", code_after_the_end], [approval, chosen, chosen])
+            assert (refused.value.orig.sqlstate, refused.value.orig.diag.message_primary) == unapproved
+            assert rows() == approved and not kept_secrets()
 
-        # A code that is right when it is sent expires while the routine waits.
-        lock = "SELECT pg_advisory_xact_lock(hashtextextended('identity.create_first_owner', 0)), pg_current_xact_id()"
-        with held(client, admin_env, sql, lock):
-            step = int(time.time()) // 30 - 1
-            waiting = subprocess.Popen([*setup_client, "-v", "VERBOSITY=verbose", "-c", create(step=step)], cwd=ROOT,
-                                       env=setup_login, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            wait_for(sql, "wait_event_type = 'Lock'")
-            time.sleep((step + 2) * 30 - time.time() + 0.5)
-        _, refusal = waiting.communicate(timeout=20)
-        assert waiting.returncode != 0 and "28000" in refusal and rows() == nothing, refusal
+        # The command itself makes a good setup secret, and an error shows only its fixed reason.
+        start_again()
+        result, printed, errors = command("secret")
+        approval = printed.split(": ")[1].strip()
+        assert (result, errors) == (0, "") and setup._call(engine, "setup_is_approved", setup._proof(approval))
+        late = command(answers=[mailbox, "yes", code_after_the_end], hidden=[approval, chosen, chosen])
+        assert late[0::2] == (1, f"The database stopped setup: {unapproved[1]}. Start again.\n")
+        assert command("other")[0] == 1 and rows() == approved and not kept_secrets()
+        with monkeypatch.context() as wrong:
+            wrong.setenv("PIP_PHASE1_SETUP_PASSWORD", "wrong")
+            assert command() == (1, "", "The database stopped setup: no database connection. Start again.\n")
 
-        # Another setup wins while this one waits for its code. The loser keeps no secret in Windows.
-        names = set(saved)
+        # Two people finish setup with one approval at the same moment. One owner and one secret remain.
+        approval, together = start_again(), Barrier(2)
+        people = ("first.person@gmail.com", "second.person@gmail.com")
 
-        def code_after_another_owner():
-            run(*setup_client, "-c", create(), env=setup_login)
-            return code(shown_secrets[-1])
+        def finish_together(person):
+            def last_answer():
+                proof = code(secret_of[credentials.login_name(person)])
+                together.wait(30)
+                return proof
 
-        with pytest.raises(DBAPIError) as refused:
-            enrol([mailbox, "yes", code_after_another_owner], [second, chosen, chosen])
-        (name,) = saved - names
-        assert refused.value.orig.sqlstate == "55000" and stored(name) is None
-        # A connection lost at commit hides the result. The secret stays, because an owner exists.
+            try:
+                enrol([person, "yes", last_answer, ""], [approval, chosen, chosen])
+            except DBAPIError as error:
+                return error.orig.sqlstate, error.orig.diag.message_primary
+
+        assert sorted(pool.map(finish_together, people), key=str) == [closed, None] and rows() == owner_only
+        reference = sql("SELECT secret_ref FROM identity.factor WHERE kind = 'totp'").stdout.strip()
+        assert kept_secrets() == {f"authenticator/{reference}"}
+
+        # The connection is lost at the end. The program asks about its own secret, never about any owner.
+        call_routine = setup._call
         lost = DBAPIError("made-up", None, ConnectionError("made-up"))
-        for owner_exists in (True, False):
-            sql("TRUNCATE identity.auth_failure" + ("" if owner_exists else "; TRUNCATE identity.account CASCADE"))
-            call, names, open_answers = setup._call, set(saved), iter([True, not owner_exists])
 
-            def lose_connection(engine, routine, *values):
+        def lose_connection(before, lookup=True):
+            def call(on, routine, *values):
                 if routine == "create_first_owner":
+                    before(on, routine, *values)
                     raise lost
-                return next(open_answers) if routine == "setup_is_open" else call(engine, routine, *values)
-
-            monkeypatch.setattr(setup, "_call", lose_connection)
-            with pytest.raises(DBAPIError):
-                enrol([mailbox, "yes", lambda: code(shown_secrets[-1])], [second, chosen, chosen])
+                if routine == "secret_is_linked" and not lookup:
+                    raise lost
+                return call_routine(on, routine, *values)
             monkeypatch.setattr(setup, "_call", call)
-            (name,) = saved - names
-            assert (stored(name) is not None) is owner_exists
-        sql("TRUNCATE identity.auth_failure")
+
+        def finish(*last, shown=None):
+            return enrol([mailbox, "yes", code, *last], [approval, chosen, chosen], shown)
+
+        approval = start_again()
+        lose_connection(call_routine)
+        shown = finish("")
+        assert len(shown[-2].splitlines()) == 10 and rows() == owner_only and len(kept_secrets()) == 1
+        monkeypatch.setattr(setup, "_call", call_routine)
+        for before in (lambda *_: None, lambda *_: activate_other()):
+            approval = start_again()
+
+            def activate_other():
+                call_routine(engine, "create_first_owner", setup._proof(approval), "another@gmail.com", good_hash, uuid4(),
+                             step_now(), hashes, datetime.now(UTC) + timedelta(minutes=1))
+
+            lose_connection(before)
+            with pytest.raises(DBAPIError):
+                finish()
+            assert not kept_secrets()
+            monkeypatch.setattr(setup, "_call", call_routine)
+        for before, linked in ((lambda *_: None, False), (call_routine, True)):
+            approval = start_again()
+            lose_connection(before, lookup=False)
+            with pytest.raises(setup.SetupRefused, match="result is unknown"):
+                finish()
+            assert len(kept_secrets()) == 1  # Kept, because it may belong to an owner.
+            monkeypatch.setattr(setup, "_call", call_routine)
+            assert (rows() == owner_only) is linked
+        # The question waits for a setup that is still being committed.
+        approval, reference = start_again(), uuid4()
+        with engine.connect() as unfinished:
+            unfinished.exec_driver_sql(
+                "SELECT identity.create_first_owner(%s, %s, %s, %s, %s, %s, %s)",
+                (setup._proof(approval), login, good_hash, reference, step_now(), hashes,
+                 datetime.now(UTC) + timedelta(minutes=1)),
+            )
+            question = pool.submit(setup._call, engine, "secret_is_linked", reference)
+            wait_for(sql, waiting)
+            unfinished.commit()
+        assert question.result(20) is True and setup._call(engine, "secret_is_linked", uuid4()) is False
 
         # The recovery codes are on screen before any clean-up, so a failure there cannot hide them.
-        call, shown = setup._call, []
+        approval, shown = start_again(), []
 
-        def fail_after_success(engine, routine, *values):
-            if routine == "clear_attempt" and rows() != nothing:
+        def fail_after_success(on, routine, *values):
+            if routine == "clear_attempt" and rows() != approved:
                 raise ConnectionError("made-up failure")
-            return call(engine, routine, *values)
+            return call_routine(on, routine, *values)
 
         monkeypatch.setattr(setup, "_call", fail_after_success)
         with pytest.raises(ConnectionError):
-            enrol([mailbox, "yes", lambda: code(shown_secrets[-1]), ""], [second, chosen, chosen], shown)
-        monkeypatch.setattr(setup, "_call", call)
-        assert len(shown[-2].splitlines()) == 10 and rows() == "1|1|1|1|11|1|1"
-        sql("TRUNCATE identity.account CASCADE; TRUNCATE identity.auth_failure")
-        second = setup.new_setup_secret(clock())
+            finish("", shown=shown)
+        monkeypatch.setattr(setup, "_call", call_routine)
+        assert len(shown[-2].splitlines()) == 10 and rows() == owner_only
+
+        # A value that the tables refuse stops the normal flow and stays out of the error and the log.
+        approval = start_again()
+        with monkeypatch.context() as broken:
+            broken.setattr(credentials, "hash_password", lambda text: f"$argon2id$ unusable {text}")
+            with pytest.raises(DBAPIError) as refused:
+                finish()
+        assert refused.value.orig.sqlstate == "23514" and rows() == approved and not kept_secrets()
+        assert not any(private in str(refused.value) for private in (chosen, "$argon2id$", login))
 
         # The whole flow, with the mistakes a person can make.
-        shown_secrets.clear()
-        clock_jump = setup.QR_SECONDS + 1
+        reserve = setup._reserve
 
-        def expire():
-            nonlocal clock_offset
-            clock_offset = clock_jump
-            return code(shown_secrets[-1])
+        def wait_past_the_qr():
+            """Let counting the next try take longer than the QR lasts."""
+            def slow(*values):
+                nonlocal clock_offset
+                attempt = reserve(*values)
+                clock_offset = setup.QR_SECONDS + 1
+                return attempt
+            monkeypatch.setattr(setup, "_reserve", slow)
+            return code()
 
-        def after_expiry():
+        def after_the_wait():
             nonlocal clock_offset
+            monkeypatch.setattr(setup, "_reserve", reserve)
             clock_offset = 0
-            return code(shown_secrets[-1])
+            return "N"
 
+        approval = start_again()
+        shown_secrets.clear()
         shown = enrol(
-            [mailbox, "YES", "n", lambda: code(shown_secrets[0]), lambda: code(shown_secrets[-1], ago=2),
-             lambda: code(shown_secrets[-1], ago=-1), expire, after_expiry, ""],
-            [second.lower(), chosen, "another phrase", "passwordpassword", "passwordpassword", chosen, chosen],
+            [mailbox, "YES", "n", lambda: code(shown_secrets[0]), lambda: code(ago=2), lambda: code(ago=-1),
+             wait_past_the_qr, after_the_wait, code, ""],
+            [approval.lower(), chosen, "another phrase", "passwordpassword", "passwordpassword", chosen, chosen],
         )
-        assert len(set(shown_secrets)) == 3
+        assert len(set(shown_secrets)) == 4
         text = "\n".join(shown)
         codes = shown[-2].splitlines()
         assert len(codes) == 10 and all(text.count(one) == 1 for one in codes)
         assert shown[-3].startswith(setup.CLEAR) and shown[-1].startswith(setup.CLEAR)
         assert "differ" in text and "common passwords" in text and text.count("That code is not right") == 3
-        assert chosen not in text and second not in text
-        assert rows() == "1|1|1|1|11|1|1"
+        assert "That QR has expired" in text and chosen not in text and approval not in text
+        assert rows() == owner_only
         owner = sql("""
             SELECT login, a.state, w.finance_home, m.role, stopped, stock_cap_inr, actor_kind, use_case, actor_ref IS NULL,
                    last_step BETWEEN extract(epoch FROM now()) / 30 - 2 AND extract(epoch FROM now()) / 30, secret_ref
@@ -1432,24 +1569,31 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path):
             WHERE f.kind = 'totp'
         """).stdout.strip().split("|")
         assert owner[:-1] == [login, "active", "t", "owner", "t", "3000.00", "operator", "identity.first_owner", "t", "t"]
+        assert kept_secrets() == {f"authenticator/{owner[-1]}"}
         assert stored(f"authenticator/{owner[-1]}") == shown_secrets[-1]
-        assert stored(setup.SETUP_SECRET) is None
         verify = credentials._hasher.verify
         assert verify(sql("SELECT password_hash FROM identity.account").stdout.strip(), chosen)
         kept = sql("SELECT recovery_hash FROM identity.factor WHERE kind = 'recovery_code'").stdout.split()
         assert verify(kept[0], credentials.plain_recovery_code(codes[0]))
-        assert failures() == 3  # The three wrong codes. A right one clears its own try.
+        assert failures() == 3  # The three wrong codes. The late one and the right one clear their own try.
 
         # Setup stays closed, also when the owner is disabled.
         sql("UPDATE identity.account SET state = 'disabled'")
         with pytest.raises(setup.SetupRefused, match="closed"):
             enrol([], [])
-        assert_refused(setup_client, setup_login, ((create(), "55000"),))
-        # The server log has the errors above, without a name or a hash that the command sent.
+        for arguments in ((), ("secret",)):
+            assert command(*arguments) == (1, "", f"{setup.CLOSED}\n")
+        assert activate(approval) == closed and rows() == owner_only
+
+        # Every call above that carried a private value came through here. None of them is in the server log.
         log = (tmp_path / "postgres.log").read_text(encoding="utf-8", errors="replace")
-        for private in (chosen, *codes, sql("SELECT password_hash FROM identity.account").stdout.strip()):
-            assert private not in log
+        assert all(reason in log for reason in ("Setup is closed", "The QR has expired", "violates check constraint"))
+        private = ["gmail", "$argon2id$", chosen, approval, credentials.plain_recovery_code(approval), *codes]
+        private += [credentials.plain_recovery_code(one) for one in codes]
+        private += [form for secret in shown_secrets for form in (b32encode(secret).decode(), secret.hex())]
+        assert [one for one in private if one.lower() in log.lower()] == []
     finally:
+        pool.shutdown()
         engine.dispose()
         for name in saved:
             secret_store.remove(name)
