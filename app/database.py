@@ -13,8 +13,15 @@ LOCAL_HOST = "127.0.0.1"
 SYNTHETIC_DATABASE = "pip_phase1_synthetic"
 API_ROLE = "pip_api"
 MIGRATION_ROLE = "pip_migrator"
+SETUP_ROLE = "pip_setup"
+PASSWORD_KEYS = {
+    API_ROLE: "PIP_PHASE1_DB_PASSWORD",
+    MIGRATION_ROLE: "PIP_PHASE1_MIGRATION_PASSWORD",
+    SETUP_ROLE: "PIP_PHASE1_SETUP_PASSWORD",
+}
 SCHEMA_OWNER = "pip_schema_owner"
 SCOPE_BINDER = "pip_scope_binder"
+IDENTITY_OWNER = "pip_identity"
 TEST_PORTS = {3000, 5000, 8000, 8080, 5432}
 
 
@@ -89,8 +96,8 @@ def driver_summary() -> str:
     )
 
 
-def create_database_engine(*, migration: bool = False):
-    """Open checked synthetic connections with separate API and migration credentials."""
+def create_database_engine(role: str = API_ROLE):
+    """Open checked synthetic connections. Each login has its own credential."""
     from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool
 
@@ -98,8 +105,7 @@ def create_database_engine(*, migration: bool = False):
     port = int(os.environ.get("PIP_PHASE1_DB_PORT", "8080"))
     if port not in TEST_PORTS:
         raise ValueError("Use a permitted local PostgreSQL test port.")
-    role = MIGRATION_ROLE if migration else API_ROLE
-    password_key = "PIP_PHASE1_MIGRATION_PASSWORD" if migration else "PIP_PHASE1_DB_PASSWORD"
+    password_key = PASSWORD_KEYS[role]
     password = os.environ.get(password_key)
     if not password:
         raise ValueError(f"Set {password_key} for the disposable local database.")
@@ -148,7 +154,7 @@ def create_database_engine(*, migration: bool = False):
                       )
                 ))
                 """,
-                (role, role, [SCHEMA_OWNER, SCOPE_BINDER], migration),
+                (role, role, [SCHEMA_OWNER, SCOPE_BINDER, IDENTITY_OWNER], role == MIGRATION_ROLE),
             ).fetchone()
             if verdict != (True,):
                 raise DatabasePolicyError("Database login failed its restricted role check.")

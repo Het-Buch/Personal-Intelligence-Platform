@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from contextlib import contextmanager
+from hashlib import sha256
 import http.client
 import os
 from pathlib import Path
@@ -8,7 +10,12 @@ import subprocess
 import sys
 import time
 
+from argon2 import PasswordHasher
 import pytest
+from sqlalchemy.exc import DBAPIError
+
+from app import credentials, secret_store, setup
+from app.database import DatabasePolicyError, SETUP_ROLE, create_database_engine
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -166,14 +173,16 @@ def cluster(request, tmp_path):
             input_text=f"""
                 CREATE ROLE pip_api LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{api_password}';
                 CREATE ROLE pip_worker LOGIN NOSUPERUSER NOBYPASSRLS;
+                CREATE ROLE pip_setup LOGIN NOSUPERUSER NOBYPASSRLS;
                 CREATE ROLE pip_migrator LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{migration_password}';
                 CREATE ROLE pip_schema_owner NOLOGIN;
                 CREATE ROLE pip_scope_binder NOLOGIN;
-                GRANT pip_schema_owner, pip_scope_binder TO pip_migrator WITH INHERIT FALSE, SET TRUE;
+                CREATE ROLE pip_identity NOLOGIN;
+                GRANT pip_schema_owner, pip_scope_binder, pip_identity TO pip_migrator WITH INHERIT FALSE, SET TRUE;
                 CREATE DATABASE {DATABASE} OWNER pip_schema_owner TEMPLATE template0
                     LOCALE_PROVIDER icu ICU_LOCALE 'tr-TR';
                 REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC;
-                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_worker, pip_migrator;
+                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_worker, pip_setup, pip_migrator;
             """,
             env=admin_env,
         )
@@ -217,7 +226,7 @@ def test_old_server_refused_by_api_and_migrations(cluster):
 @pytest.mark.parametrize(
     "cluster", [PATCHED_BIN], indirect=True
 )
-def test_patched_server_backs_api_and_migration(cluster, tmp_path):
+def test_patched_server_backs_api_and_migration(cluster, tmp_path, monkeypatch):
     version, api_env, migration_env, client, admin_env = cluster
     assert version == 170012
     for env in (api_env, migration_env):
@@ -248,7 +257,7 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path):
         "GRANT pip_migrator TO pip_api WITH INHERIT FALSE, SET FALSE",
         "REVOKE pip_migrator FROM pip_api",
     ))
-    for role in ("pip_schema_owner", "pip_scope_binder"):
+    for role in ("pip_schema_owner", "pip_scope_binder", "pip_identity"):
         cases += [
             (f"ALTER ROLE {role} {flag}", f"ALTER ROLE {role} NO{flag}")
             for flag in ("LOGIN", "SUPERUSER", "BYPASSRLS", "CREATEROLE")
@@ -260,12 +269,19 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path):
         "async def verify():\n    async with lifespan(app):\n        pass\n"
         "asyncio.run(verify())"
     )
-    for grant, revoke in cases:
+    # The first case starts the program. The others call the same check, which is much quicker.
+    for name in ("PIP_PHASE1_DB_PASSWORD", "PIP_PHASE1_DB_PORT"):
+        monkeypatch.setenv(name, api_env[name])
+    create_database_engine().connect().close()
+    for number, (grant, revoke) in enumerate(cases):
         run(*client, "-c", grant, env=admin_env)
         try:
-            rejected = run(sys.executable, "-c", startup, env=api_env, check=False)
-            assert rejected.returncode != 0, grant
-            assert "restricted role" in rejected.stderr, rejected.stderr
+            if number == 0:
+                rejected = run(sys.executable, "-c", startup, env=api_env, check=False)
+                assert rejected.returncode != 0 and "restricted role" in rejected.stderr, rejected.stderr
+            else:
+                with pytest.raises(DatabasePolicyError, match="restricted role"):
+                    create_database_engine().connect()
         finally:
             run(*client, "-c", revoke, env=admin_env)
 
@@ -684,12 +700,13 @@ def test_identity_owner_scope(cluster):
                (SELECT string_agg(polname, ' ' ORDER BY polname) FROM pg_policy WHERE polrelid = c.oid)
         FROM pg_class AS c WHERE relkind = 'r' AND relnamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
     """).stdout.splitlines()
-    locked = "binder_lock binder_read"
+    locked, add = "binder_lock binder_read", "identity_add"
     assert sorted(tables) == sorted(f"{name}|pip_schema_owner|t|{policies}" for name, policies in {
-        "identity.account": locked, "identity.challenge": "", "identity.factor": "", "identity.membership": locked,
-        "identity.owner_setting": "scope_read", "identity.session": locked,
-        "identity.transaction_scope": "binder_add binder_read", "identity.workspace": "binder_read",
-        "policy.control": locked, 'policy."grant"': locked, "runtime.audit_event": "scope_add",
+        "identity.account": f"{locked} {add} identity_read", "identity.auth_failure": "identity_all",
+        "identity.challenge": "", "identity.factor": add, "identity.membership": f"{locked} {add}",
+        "identity.owner_setting": f"{add} scope_read", "identity.session": locked,
+        "identity.transaction_scope": "binder_add binder_read", "identity.workspace": f"binder_read {add}",
+        "policy.control": f"{locked} {add}", 'policy."grant"': locked, "runtime.audit_event": f"{add} scope_add",
         "runtime.job": f"{locked} scope_read", "runtime.schedule": "",
     }.items())
     # These are all the rights of every role except the owner, on tables, columns, routines and schemas.
@@ -716,7 +733,25 @@ def test_identity_owner_scope(cluster):
     audit = columns("runtime.audit_event", "correlation_id id outcome reason_code target_token use_case")
     lockable = ("identity.account", "identity.membership", "identity.session", "policy.control", 'policy."grant"',
                 "runtime.job")
+    routines = [f"identity.{name}" for name in ("clear_attempt", "create_first_owner", "reserve_attempt", "setup_is_open")]
     expected = {
+        ("pip_setup", "USAGE"): ["identity"],
+        ("pip_setup", "EXECUTE"): routines,
+        ("pip_identity", "USAGE"): ["identity", "policy", "runtime"],
+        ("pip_identity", "EXECUTE"): routines,
+        ("pip_identity", "SELECT"): ["identity.account.id", "identity.auth_failure"],
+        ("pip_identity", "DELETE"): ["identity.auth_failure"],
+        ("pip_identity", "INSERT"): [
+            "identity.auth_failure",
+            *columns("identity.account", "id login password_hash state"),
+            *columns("identity.workspace", "finance_home id name owner_id state"),
+            *columns("identity.membership", "id owner_id principal_id role state workspace_id"),
+            *columns("identity.owner_setting", "id owner_id workspace_id"),
+            *columns("identity.factor", "account_id id kind last_step recovery_hash secret_ref"),
+            *columns("policy.control", "id owner_id workspace_id"),
+            *columns("runtime.audit_event",
+                     "actor_kind actor_ref correlation_id id outcome owner_id use_case workspace_id"),
+        ],
         ("pip_api", "USAGE"): ["identity", "runtime"],
         ("pip_worker", "USAGE"): ["identity", "runtime"],
         ("pip_scope_binder", "USAGE"): ["identity", "policy", "runtime"],
@@ -1150,3 +1185,271 @@ def test_identity_owner_scope(cluster):
         job(uid(96), principal_id=one), set_row("runtime.job", "state = 'cancelled'", uid(96)),
         add_audit(owner_id=one, workspace_id=home, actor_kind="'operator'"), "ROLLBACK",
     )))
+
+
+@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
+def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path):
+    _, _, migration_env, client, admin_env = cluster
+    run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env)
+
+    def sql(statement, *, check=True):
+        return run(*client, "-v", "VERBOSITY=verbose", "-c", statement, env=admin_env, check=check)
+
+    password = secrets.token_hex(32)
+    run(*client, input_text=f"ALTER ROLE pip_setup PASSWORD '{password}'", env=admin_env)
+    monkeypatch.setenv("PIP_PHASE1_SETUP_PASSWORD", password)
+    monkeypatch.setenv("PIP_PHASE1_DB_PORT", str(DB_PORT))
+    setup_login = {**admin_env, "PGPASSWORD": password}
+    setup_client = [*client, "-U", "pip_setup"]
+    # The real cost is checked in the credential tests. This one keeps the run short.
+    monkeypatch.setattr(credentials, "_hasher", PasswordHasher(time_cost=1, memory_cost=8, parallelism=1))
+
+    # Secrets go to Windows under a test name. Each one saved is removed at the end.
+    monkeypatch.setattr(secret_store, "PREFIX", f"PIP test {secrets.token_hex(4)}")
+    saved, shown_secrets = set(), []
+    save, address = secret_store.save, credentials.authenticator_address
+    monkeypatch.setattr(secret_store, "save", lambda name, secret: (saved.add(name), save(name, secret)))
+    monkeypatch.setattr(credentials, "authenticator_address",
+                        lambda login, secret: (shown_secrets.append(secret), address(login, secret))[1])
+
+    def stored(name):
+        try:
+            return secret_store.load(name)
+        except LookupError:
+            return None
+
+    engine = create_database_engine(SETUP_ROLE)
+    mailbox, login, chosen = "Owner.One@gmail.com", "ownerone@gmail.com", "a made-up phrase for tests"
+    clock_offset = 0
+
+    def clock():
+        return time.time() + clock_offset
+
+    def code(secret, ago=0):
+        if ago < 0 and clock() % 30 > 25:
+            time.sleep(30.2 - clock() % 30)  # The next step would make a future code valid.
+        return credentials._authenticator_code(secret, int(clock()) // 30 - ago)
+
+    def enrol(answers, hidden, shown=None):
+        """Give the answers in order. A callable answer is worked out when it is asked for."""
+        answers, hidden, shown = iter(answers), iter(hidden), [] if shown is None else shown
+
+        def answer(source):
+            value = next(source)
+            return value() if callable(value) else value
+
+        setup.enrol(engine, lambda _: answer(answers), lambda _: answer(hidden), shown.append, clock)
+        assert next(answers, None) is None and next(hidden, None) is None
+        return shown
+
+    def failures():
+        return int(sql("SELECT count(*) FROM identity.auth_failure").stdout)
+
+    def rows():
+        return sql("""
+            SELECT (SELECT count(*) FROM identity.account), (SELECT count(*) FROM identity.workspace),
+                   (SELECT count(*) FROM identity.membership), (SELECT count(*) FROM identity.owner_setting),
+                   (SELECT count(*) FROM identity.factor), (SELECT count(*) FROM policy.control),
+                   (SELECT count(*) FROM runtime.audit_event)
+        """).stdout.strip()
+
+    nothing = "0|0|0|0|0|0|0"
+    try:
+        # Bad starts create nothing. Only a wrong setup secret counts as a failed try.
+        for answers, message in (
+            (["owner+one@gmail.com"], "plain Gmail"), (["owner@tempmail.example"], "plain Gmail"),
+            ([mailbox, "no"], "inbox"), ([mailbox, ""], "inbox"),
+        ):
+            with pytest.raises(setup.SetupRefused, match=message):
+                enrol(answers, [])
+        assert failures() == 0
+        with pytest.raises(setup.SetupRefused, match="wrong or has expired"):
+            enrol([mailbox, "yes"], ["no secret was made"])
+        first = setup.new_setup_secret(clock())
+        second = setup.new_setup_secret(clock())
+        for wrong in (first, "", "BBBBB-BBBBB-BBBBB"):
+            with pytest.raises(setup.SetupRefused, match="wrong or has expired"):
+                enrol([mailbox, "yes"], [wrong])
+        clock_offset = setup.SETUP_SECONDS + 1
+        with pytest.raises(setup.SetupRefused, match="wrong or has expired"):
+            enrol([mailbox, "yes"], [second])
+        clock_offset = 0
+        # The sixth try is refused although its secret is right. A restart or another address does not help.
+        assert failures() == 5
+        engine.dispose()
+        engine = create_database_engine(SETUP_ROLE)
+        for address_used in (mailbox, "someone.else@gmail.com"):
+            with pytest.raises(setup.SetupRefused, match="Too many"):
+                enrol([address_used, "yes"], [])
+        assert failures() == 5 and rows() == nothing
+        kept = sql("SELECT encode(login_key, 'hex') || encode(source_key, 'hex') FROM identity.auth_failure").stdout
+        assert sha256(login.encode()).hexdigest() not in kept and login not in kept
+        # The limit ends by itself. Tries made at the same moment cannot pass it together.
+        sql("UPDATE identity.auth_failure SET created_at = created_at - interval '15 minutes'")
+        with ThreadPoolExecutor(8) as pool:
+            tries = list(pool.map(lambda _: setup._call(engine, "reserve_attempt", b"l" * 32, b"s" * 32), range(8)))
+        assert len([one for one in tries if one]) == 5 and failures() == 5
+        for login_key, source_key, allowed in ((b"l", b"t", False), (b"m", b"s", False), (b"m", b"t", True)):
+            assert bool(setup._call(engine, "reserve_attempt", login_key * 32, source_key * 32)) is allowed
+        sql("TRUNCATE identity.auth_failure")
+
+        # The database refuses an old code last, so nothing stays in either store.
+        proved_step = credentials.proved_step
+        monkeypatch.setattr(credentials, "proved_step", lambda *_: int(time.time()) // 30 - 2)
+        names = set(saved)
+        with pytest.raises(DBAPIError) as refused:
+            enrol([mailbox, "yes", "123456"], [second, chosen, chosen])
+        monkeypatch.setattr(credentials, "proved_step", proved_step)
+        assert refused.value.orig.sqlstate == "28000" and chosen not in str(refused.value) and login not in str(refused.value)
+        (name,) = saved - names
+        assert stored(name) is None and stored(setup.SETUP_SECRET) and rows() == nothing
+        sql("TRUNCATE identity.auth_failure")
+
+        # The routine keeps its own rules for any caller of the setup login.
+        good_hash = credentials.hash_password(chosen)
+        hashes = [f"'{credentials.hash_password(one)}'" for one in credentials.new_recovery_codes()]
+
+        def create(step="floor(extract(epoch FROM clock_timestamp()) / 30)::bigint", recovery=hashes):
+            return (f"SELECT identity.create_first_owner('{login}', '{good_hash}', gen_random_uuid(), {step}, "
+                    f"ARRAY[{', '.join(recovery)}]::text[])")
+
+        now_step = "floor(extract(epoch FROM clock_timestamp()) / 30)::bigint"
+        assert_refused(setup_client, setup_login, (
+            (create(recovery=hashes[:9]), "23514"), (create(recovery=[*hashes[:9], hashes[0]]), "23514"),
+            (create(recovery=[*hashes, hashes[0]]), "23514"), (create(recovery=[]), "23514"),
+            (create(step="NULL"), "23514"), (create(step=f"{now_step} - 2"), "28000"), (create(step=f"{now_step} + 1"), "28000"),
+            (f"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; {create()}", "25001"),
+            ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT identity.reserve_attempt(NULL, NULL)", "25001"),
+            ("SELECT * FROM identity.account", "42501"), ("SELECT * FROM identity.auth_failure", "42501"),
+            ("DELETE FROM identity.auth_failure", "42501"), ("SET ROLE pip_identity", "42501"),
+            (create() + "; " + create(), "55000"),
+        ))
+        assert rows() == nothing
+
+        # A second setup waits for the first one and is then refused.
+        with held(setup_client, setup_login, sql, create()) as holder:
+            waiting = subprocess.Popen([*setup_client, "-v", "VERBOSITY=verbose", "-c", create()], cwd=ROOT,
+                                       env=setup_login, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            wait_for(sql, "wait_event_type = 'Lock'")
+            holder.stdin.write("COMMIT;\n")
+            holder.stdin.flush()
+            _, refusal = waiting.communicate(timeout=20)
+        assert waiting.returncode != 0 and "55000" in refusal, refusal
+        assert rows() == "1|1|1|1|11|1|1"
+        sql("TRUNCATE identity.account CASCADE")
+
+        # A code that is right when it is sent expires while the routine waits.
+        lock = "SELECT pg_advisory_xact_lock(hashtextextended('identity.create_first_owner', 0)), pg_current_xact_id()"
+        with held(client, admin_env, sql, lock):
+            step = int(time.time()) // 30 - 1
+            waiting = subprocess.Popen([*setup_client, "-v", "VERBOSITY=verbose", "-c", create(step=step)], cwd=ROOT,
+                                       env=setup_login, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            wait_for(sql, "wait_event_type = 'Lock'")
+            time.sleep((step + 2) * 30 - time.time() + 0.5)
+        _, refusal = waiting.communicate(timeout=20)
+        assert waiting.returncode != 0 and "28000" in refusal and rows() == nothing, refusal
+
+        # Another setup wins while this one waits for its code. The loser keeps no secret in Windows.
+        names = set(saved)
+
+        def code_after_another_owner():
+            run(*setup_client, "-c", create(), env=setup_login)
+            return code(shown_secrets[-1])
+
+        with pytest.raises(DBAPIError) as refused:
+            enrol([mailbox, "yes", code_after_another_owner], [second, chosen, chosen])
+        (name,) = saved - names
+        assert refused.value.orig.sqlstate == "55000" and stored(name) is None
+        # A connection lost at commit hides the result. The secret stays, because an owner exists.
+        lost = DBAPIError("made-up", None, ConnectionError("made-up"))
+        for owner_exists in (True, False):
+            sql("TRUNCATE identity.auth_failure" + ("" if owner_exists else "; TRUNCATE identity.account CASCADE"))
+            call, names, open_answers = setup._call, set(saved), iter([True, not owner_exists])
+
+            def lose_connection(engine, routine, *values):
+                if routine == "create_first_owner":
+                    raise lost
+                return next(open_answers) if routine == "setup_is_open" else call(engine, routine, *values)
+
+            monkeypatch.setattr(setup, "_call", lose_connection)
+            with pytest.raises(DBAPIError):
+                enrol([mailbox, "yes", lambda: code(shown_secrets[-1])], [second, chosen, chosen])
+            monkeypatch.setattr(setup, "_call", call)
+            (name,) = saved - names
+            assert (stored(name) is not None) is owner_exists
+        sql("TRUNCATE identity.auth_failure")
+
+        # The recovery codes are on screen before any clean-up, so a failure there cannot hide them.
+        call, shown = setup._call, []
+
+        def fail_after_success(engine, routine, *values):
+            if routine == "clear_attempt" and rows() != nothing:
+                raise ConnectionError("made-up failure")
+            return call(engine, routine, *values)
+
+        monkeypatch.setattr(setup, "_call", fail_after_success)
+        with pytest.raises(ConnectionError):
+            enrol([mailbox, "yes", lambda: code(shown_secrets[-1]), ""], [second, chosen, chosen], shown)
+        monkeypatch.setattr(setup, "_call", call)
+        assert len(shown[-2].splitlines()) == 10 and rows() == "1|1|1|1|11|1|1"
+        sql("TRUNCATE identity.account CASCADE; TRUNCATE identity.auth_failure")
+        second = setup.new_setup_secret(clock())
+
+        # The whole flow, with the mistakes a person can make.
+        shown_secrets.clear()
+        clock_jump = setup.QR_SECONDS + 1
+
+        def expire():
+            nonlocal clock_offset
+            clock_offset = clock_jump
+            return code(shown_secrets[-1])
+
+        def after_expiry():
+            nonlocal clock_offset
+            clock_offset = 0
+            return code(shown_secrets[-1])
+
+        shown = enrol(
+            [mailbox, "YES", "n", lambda: code(shown_secrets[0]), lambda: code(shown_secrets[-1], ago=2),
+             lambda: code(shown_secrets[-1], ago=-1), expire, after_expiry, ""],
+            [second.lower(), chosen, "another phrase", "passwordpassword", "passwordpassword", chosen, chosen],
+        )
+        assert len(set(shown_secrets)) == 3
+        text = "\n".join(shown)
+        codes = shown[-2].splitlines()
+        assert len(codes) == 10 and all(text.count(one) == 1 for one in codes)
+        assert shown[-3].startswith(setup.CLEAR) and shown[-1].startswith(setup.CLEAR)
+        assert "differ" in text and "common passwords" in text and text.count("That code is not right") == 3
+        assert chosen not in text and second not in text
+        assert rows() == "1|1|1|1|11|1|1"
+        owner = sql("""
+            SELECT login, a.state, w.finance_home, m.role, stopped, stock_cap_inr, actor_kind, use_case, actor_ref IS NULL,
+                   last_step BETWEEN extract(epoch FROM now()) / 30 - 2 AND extract(epoch FROM now()) / 30, secret_ref
+            FROM identity.account AS a JOIN identity.workspace AS w ON w.owner_id = a.id
+            JOIN identity.membership AS m ON m.workspace_id = w.id AND m.principal_id = a.id
+            JOIN identity.owner_setting AS s ON s.workspace_id = w.id JOIN policy.control AS c ON c.workspace_id = w.id
+            JOIN runtime.audit_event AS e ON e.workspace_id = w.id JOIN identity.factor AS f ON f.account_id = a.id
+            WHERE f.kind = 'totp'
+        """).stdout.strip().split("|")
+        assert owner[:-1] == [login, "active", "t", "owner", "t", "3000.00", "operator", "identity.first_owner", "t", "t"]
+        assert stored(f"authenticator/{owner[-1]}") == shown_secrets[-1]
+        assert stored(setup.SETUP_SECRET) is None
+        verify = credentials._hasher.verify
+        assert verify(sql("SELECT password_hash FROM identity.account").stdout.strip(), chosen)
+        kept = sql("SELECT recovery_hash FROM identity.factor WHERE kind = 'recovery_code'").stdout.split()
+        assert verify(kept[0], credentials.plain_recovery_code(codes[0]))
+        assert failures() == 3  # The three wrong codes. A right one clears its own try.
+
+        # Setup stays closed, also when the owner is disabled.
+        sql("UPDATE identity.account SET state = 'disabled'")
+        with pytest.raises(setup.SetupRefused, match="closed"):
+            enrol([], [])
+        assert_refused(setup_client, setup_login, ((create(), "55000"),))
+        # The server log has the errors above, without a name or a hash that the command sent.
+        log = (tmp_path / "postgres.log").read_text(encoding="utf-8", errors="replace")
+        for private in (chosen, *codes, sql("SELECT password_hash FROM identity.account").stdout.strip()):
+            assert private not in log
+    finally:
+        engine.dispose()
+        for name in saved:
+            secret_store.remove(name)

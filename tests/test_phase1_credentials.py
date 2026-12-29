@@ -1,4 +1,6 @@
 import re
+import subprocess
+import sys
 from unicodedata import normalize
 from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import uuid4
@@ -209,3 +211,10 @@ def test_secret_store_reports_other_failures(monkeypatch):
     for call in (secret_store.load, secret_store.remove):
         with pytest.raises(pywintypes.error, match="Access is denied"):
             call("authenticator/any")
+
+
+@pytest.mark.parametrize("arguments", [[], ["secret"], ["other"]])
+def test_setup_runs_only_in_a_real_terminal(arguments):
+    piped = subprocess.run([sys.executable, "-m", "app.setup", *arguments], input="", capture_output=True, text=True, timeout=30)
+    assert piped.returncode == 1 and piped.stdout == ""
+    assert piped.stderr.strip() == "Run setup in your own terminal window."
