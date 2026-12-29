@@ -1,5 +1,7 @@
 import re
+from unicodedata import normalize
 
+from argon2 import PasswordHasher
 import pytest
 
 from app import credentials
@@ -71,12 +73,44 @@ def test_aliases_and_other_mail_services_are_refused(address):
     assert address not in str(refused.value)
 
 
-@pytest.mark.parametrize("password", ["\u0344" * 1025, "fifteen marks ok \ud800"])
+@pytest.mark.parametrize("password", ["\u0344" * 520, "a" * 1025, "a" * 4097, "a" * 14, "fifteen marks ok \ud800"])
 def test_unusable_password_is_refused_before_any_work(monkeypatch, password):
     monkeypatch.setattr(credentials, "_hasher", None)
     assert not credentials.verify_password(None, password)
     with pytest.raises(ValueError, match="^Use a password of 15 to 1,024 ordinary characters.$"):
         credentials.hash_password(password)
+
+
+def test_every_spelling_of_a_long_password_works():
+    composed = "\u1f82" * 1024
+    stored = credentials.hash_password(composed)
+    assert len(normalize("NFD", composed)) == 4096
+    assert credentials.verify_password(stored, normalize("NFD", composed))
+
+
+def test_only_the_approved_cost_is_ever_run(caplog):
+    password = "fifteen marks ok"
+    stored = credentials.hash_password(password)
+    costly = PasswordHasher(time_cost=3, memory_cost=72 * 1024, parallelism=1).hash(password)
+    damaged = stored[:-43] + "!" * 43
+    for bad in (costly, damaged, stored[:-1], stored.replace("argon2id", "argon2i"), "garbage"):
+        caplog.clear()
+        assert not credentials.verify_password(bad, password)
+        assert "stored password hash" in caplog.text and bad not in caplog.text
+    assert credentials.verify_password(stored, password)
+
+
+def test_unapproved_hash_is_replaced_before_the_check(monkeypatch):
+    costly = PasswordHasher(time_cost=3, memory_cost=72 * 1024, parallelism=1).hash("fifteen marks ok")
+    checked = []
+
+    class Hasher:
+        def verify(self, stored, password):
+            checked.append(stored)
+
+    monkeypatch.setattr(credentials, "_hasher", Hasher())
+    assert not credentials.verify_password(costly, "fifteen marks ok")
+    assert checked == [credentials._DECOY]
 
 
 def test_unknown_account_costs_one_full_check(monkeypatch):

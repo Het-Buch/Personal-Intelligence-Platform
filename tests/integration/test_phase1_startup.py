@@ -354,3 +354,11 @@ def test_identity_parent_migration(cluster):
     undo = run(sys.executable, "-m", "alembic", "downgrade", "base", env=migration_env, check=False)
     assert undo.returncode != 0 and "has no attribute 'downgrade'" in undo.stderr, undo.stderr
     assert sql("SELECT count(*) FROM identity.account").stdout.strip() == "2"
+
+    # The first published form of this revision left the tables with the migration login.
+    run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env)
+    for table in ("public.alembic_version", "identity.account"):
+        sql(f"ALTER TABLE {table} OWNER TO pip_migrator")
+        stale = run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env, check=False)
+        assert stale.returncode != 0 and "Recreate the synthetic database" in stale.stderr, stale.stderr
+        sql(f"ALTER TABLE {table} OWNER TO pip_schema_owner")

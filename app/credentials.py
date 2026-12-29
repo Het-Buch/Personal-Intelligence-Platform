@@ -1,21 +1,24 @@
 """Check login names, passwords, authenticator codes and recovery codes for local sign-in."""
 
 import hmac
+import logging
 import re
 import secrets
 from threading import Lock
 from unicodedata import normalize
 
-from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2 import PasswordHasher, extract_parameters
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 
+log = logging.getLogger("uvicorn.error")
 MAIL_DOMAINS = frozenset({"gmail.com", "outlook.com", "yahoo.com", "rediffmail.com"})
 RECOVERY_MARKS = "23456789BCDFGHJKMNPQRSTVWXYZ"
 
 # About 0.4 seconds a check on the owner's laptop.
 _hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=1)
 _DECOY = _hasher.hash(secrets.token_hex())
+_APPROVED = extract_parameters(_DECOY)
 # ponytail: one check at a time holds memory to 64 MiB. Raise it when people wait to sign in.
 _one_check = Lock()
 
@@ -39,19 +42,30 @@ def login_name(address: str) -> str:
 
 
 def _usable(password: str) -> str | None:
-    """Bound the work first, because normalising a very long text can stall the program."""
-    if len(password) > 1024:
+    """Apply one length rule to the normalised text, so every spelling gets the same answer.
+
+    The first limit bounds the work. A normalised character has at most four parts.
+    """
+    if len(password) > 4 * 1024:
         return None
     try:
         password.encode()
     except UnicodeEncodeError:
         return None
-    return normalize("NFC", password)
+    password = normalize("NFC", password)
+    return password if 15 <= len(password) <= 1024 else None
+
+
+def _approved(stored: str) -> bool:
+    try:
+        return extract_parameters(stored) == _APPROVED
+    except InvalidHashError:
+        return False
 
 
 def hash_password(password: str) -> str:
     password = _usable(password)
-    if password is None or len(password) < 15:
+    if password is None:
         raise ValueError("Use a password of 15 to 1,024 ordinary characters.")
     with _one_check:
         return _hasher.hash(password)
@@ -60,16 +74,22 @@ def hash_password(password: str) -> str:
 def verify_password(stored: str | None, password: str) -> bool:
     """Do the same work for an unknown account, so the time taken does not reveal it.
 
-    A damaged stored hash raises argon2's InvalidHashError or VerificationError.
+    A stored hash with another type or cost never runs, so it cannot raise the memory used.
     """
     password = _usable(password)
     if password is None:
         return False
-    with _one_check:
-        try:
+    if stored is not None and not _approved(stored):
+        log.error("A stored password hash has an unapproved form or cost.")
+        stored = None
+    try:
+        with _one_check:
             _hasher.verify(stored or _DECOY, password)
-        except VerifyMismatchError:
-            return False
+    except VerifyMismatchError:
+        return False
+    except VerificationError:
+        log.error("A stored password hash is damaged.")
+        return False
     return stored is not None
 
 
