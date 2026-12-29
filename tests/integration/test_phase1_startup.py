@@ -396,6 +396,7 @@ def test_identity_sign_in_and_permission_tables(cluster):
 
     one, two, home, side, other = (uid(number) for number in (1, 2, 11, 12, 21))
     member, side_member, other_member = uid(31), uid(32), uid(33)
+    old, current, step = uid(51), uid(52), uid(53)
     good_hash = "'$argon2id$v=19$m=65536,t=3,p=1$bQHtEPEqGMHjJiQyFW2GTw$ztEcMhKqwWt2xjNeylbX1Kd/VogrWKrkG+lOLSX7YYQ'"
     digest = "sha256(gen_random_uuid()::text::bytea)"
 
@@ -447,9 +448,13 @@ def test_identity_sign_in_and_permission_tables(cluster):
         factor(kind="'totp'", secret_ref="gen_random_uuid()", last_step=5),
         factor(kind="'recovery_code'", recovery_hash=good_hash),
         factor(kind="'recovery_code'", recovery_hash=good_hash, used_at="now()"),
-        challenge(tries=5),
-        session(),
-        session(password_verified_at="now() - interval '1 hour'"),
+        challenge(id=step, tries=4),
+        session(id=current),
+        # Signed in 11 hours ago. Only a fixture may switch the triggers off to write an old row.
+        "SET LOCAL session_replication_role = replica",
+        session(id=old, created_at="now() - interval '11 hours'", expires_at="now() + interval '1 hour'",
+                password_verified_at="now() - interval '11 hours'", code_verified_at="now() - interval '11 hours'"),
+        "SET LOCAL session_replication_role = origin",
         scoped("policy.control"),
         grant(principal_id=one),
         grant(principal_id=one, revision=2),
@@ -466,6 +471,14 @@ def test_identity_sign_in_and_permission_tables(cluster):
     def change(table, values):
         return f"UPDATE {table} SET {values}"
 
+    def rotation(**values):
+        carried = {name: f"(SELECT {name} FROM identity.session WHERE id = {old})"
+                   for name in ("password_verified_at", "code_verified_at", "expires_at")}
+        return session(**{"prior_id": old, **carried, **values})
+
+    revoke = "state = 'revoked', revoked_at = now()"
+    revoke_member = change("identity.membership", f"{revoke} WHERE id = {member}")
+    later = "created_at = created_at + interval '1 hour', expires_at = expires_at + interval '1 hour'"
     setting = "identity.owner_setting"
     check, unique, missing = "23514", "23505", "23503"
     refusals = (
@@ -481,7 +494,7 @@ def test_identity_sign_in_and_permission_tables(cluster):
         (change("identity.workspace", f"finance_home = false WHERE id = {home}"), missing),
         *((change(setting, values), check) for values in (
             "stock_cap_inr = 3000.01", "stock_cap_inr = 0", "stock_cap_inr = 'NaN'",
-            "ipo_cap_inr = 0", "ipo_cap_inr = 'NaN'", "ipo_lot_cap = 0", "reserve_months = -1",
+            "ipo_cap_inr = 0", "ipo_cap_inr = 'NaN'", "ipo_lot_cap = 0", "ipo_lot_cap = 2", "reserve_months = -1",
             "cash_expiry_days = 0", "time_zone = ' '", "revision = 0",
         )),
         (factor(kind="'totp'", secret_ref="gen_random_uuid()", last_step=6), unique),
@@ -501,7 +514,15 @@ def test_identity_sign_in_and_permission_tables(cluster):
         (challenge(pre_session_hash=f"substr({digest}, 1, 31)"), check),
         (challenge(expires_at="now() + interval '301 seconds'"), check),
         (challenge(expires_at="now()"), check),
-        (change("identity.challenge", "token_hash = sha256('a')") + "; " + challenge(token_hash="sha256('a')"), unique),
+        (challenge(token_hash="(SELECT token_hash FROM identity.challenge)"), unique),
+        *((change("identity.challenge", values), check) for values in (
+            later, "expires_at = expires_at - interval '1 second'", "purpose = 'step_up'", "tries = 3",
+            f"token_hash = {digest}", f"account_id = {two}", "consumed_at = 'infinity'",
+            "consumed_at = now() - interval '1 second'",
+        )),
+        (change("identity.challenge", "consumed_at = now()") + "; "
+         + change("identity.challenge", "consumed_at = NULL"), check),
+        (challenge(created_at="now() + interval '1 hour'", expires_at="now() + interval '65 minutes'"), check),
         (session(membership_id=other_member), missing),
         (session(token_hash=f"substr({digest}, 1, 31)"), check),
         (session(auth_level=1), check),
@@ -509,6 +530,36 @@ def test_identity_sign_in_and_permission_tables(cluster):
         (session(expires_at="now() + interval '43201 seconds'"), check),
         (session(expires_at="now()"), check),
         (session(token_hash="(SELECT token_hash FROM identity.session LIMIT 1)"), unique),
+        *((change("identity.session", f"{values} WHERE id = {current}"), check) for values in (
+            later, "expires_at = expires_at - interval '1 second'", f"membership_id = {side_member}",
+            "password_verified_at = now()", "code_verified_at = 'infinity'", "generation = 2", f"token_hash = {digest}",
+            f"prior_id = {old}", "seen_at = 'infinity'", "seen_at = '-infinity'", "seen_at = now() + interval '1 minute'",
+            "seen_at = seen_at - interval '1 second'", "revoked_at = 'infinity'",
+        )),
+        (change("identity.session", "revoked_at = now()") + "; " + change("identity.session", "revoked_at = NULL"), check),
+        (session(created_at="now() + interval '1 hour'", expires_at="now() + interval '13 hours'"), check),
+        *((session(**{name: value}), check) for name in ("password_verified_at", "code_verified_at")
+          for value in ("'infinity'", "'-infinity'", "now() + interval '1 second'", "now() - interval '301 seconds'")),
+        *((rotation(**{name: value}), check) for name in ("password_verified_at", "code_verified_at")
+          for value in ("'infinity'", "'-infinity'", "now() + interval '1 second'")),
+        (rotation(expires_at="now() + interval '12 hours'"), missing),
+        (rotation(account_id=two, membership_id=other_member), missing),
+        (rotation() + "; " + rotation(), unique),
+        # The membership keeps its place, and it cannot end while a session still depends on it.
+        *((change("identity.membership", f"{values} WHERE id = {member}"), check) for values in (
+            f"workspace_id = {side}", f"owner_id = {two}", f"principal_id = {two}", "id = gen_random_uuid()",
+            "state = 'revoked', revoked_at = 'infinity'",
+        )),
+        (revoke_member, missing),
+        # The same holds for a role that row security applies to.
+        ("CREATE POLICY probe ON identity.membership TO pip_schema_owner USING (true); "
+         "SET LOCAL ROLE pip_schema_owner; " + revoke_member, missing),
+        (session(membership_id=side_member), missing),
+        (change("identity.factor", "last_step = 4 WHERE kind = 'totp'"), check),
+        (change("identity.factor", "used_at = NULL WHERE used_at IS NOT NULL"), check),
+        (change("identity.factor", f"recovery_hash = {good_hash.replace('ztEc', 'ztEd')} WHERE kind = 'recovery_code'"), check),
+        (change("identity.factor", "revoked_at = 'infinity'"), check),
+        (change("identity.factor", "revoked_at = now()") + "; " + change("identity.factor", "revoked_at = NULL"), check),
         (scoped("policy.control"), unique),
         *((scoped("policy.control", workspace=side, **{name: 0}), check)
           for name in ("kill_generation", "privacy_generation", "authority_generation", "revision")),
@@ -531,7 +582,34 @@ def test_identity_sign_in_and_permission_tables(cluster):
     codes = [line.removeprefix("code ") for line in tried.stdout.splitlines()]
     assert list(zip(codes, refusals, strict=True)) == [(code, (text, code)) for text, code in refusals], tried.stderr
 
+    # Two clients: issuing a session and revoking its membership wait for each other.
+    issue_other = session(account_id=two, membership_id=other_member)
+    revoke_other = change("identity.membership", f"{revoke} WHERE id = {other_member}")
+    for first, second in ((issue_other, revoke_other), (revoke_other, issue_other)):
+        with subprocess.Popen([*client, "-q"], cwd=ROOT, env=admin_env, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as holder:
+            holder.stdin.write(f"BEGIN;\n{first};\n")
+            holder.stdin.flush()
+            deadline = time.monotonic() + 10
+            waiting = "SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction' AND backend_xid IS NOT NULL"
+            while sql(waiting).stdout.strip() != "1":
+                assert time.monotonic() < deadline, "The first client did not open its transaction."
+            blocked = sql(f"SET lock_timeout = '300ms'; {second}", check=False)
+            holder.stdin.close()  # Ends the client, which rolls its change back.
+        assert blocked.returncode != 0 and "55P03" in blocked.stderr, blocked.stderr
+
     # Forward moves still work, and nothing above left a change behind.
+    sql(change(setting, "ipo_lot_cap = 1") + "; " + change(setting, "ipo_lot_cap = NULL"))
+    sql(change("identity.challenge", "tries = 5, consumed_at = now()"))
+    sql(change("identity.factor", "last_step = 6 WHERE kind = 'totp'"))
+    sql(change("identity.session", f"seen_at = GREATEST(seen_at, now()) WHERE id = {current}"))
+    sql(rotation())
+    # Reactivating a membership does not bring its sessions back.
+    sql(change("identity.session", f"revoked_at = now() WHERE membership_id = {member}") + "; " + revoke_member)
+    sql(change("identity.membership", f"state = 'active', revoked_at = NULL WHERE id = {member}"))
+    assert sql("SELECT count(*) FROM identity.session WHERE revoked_at IS NULL").stdout.strip() == "0"
+    undone = sql(change("identity.session", "revoked_at = NULL"), check=False)
+    assert undone.returncode != 0 and check in undone.stderr, undone.stderr
     sql(change("policy.control", "kill_generation = 2, privacy_generation = 2, authority_generation = 2, stopped = false"))
     counts = sql("""
         SELECT (SELECT count(*) FROM identity.membership), (SELECT count(*) FROM identity.owner_setting),
@@ -539,7 +617,7 @@ def test_identity_sign_in_and_permission_tables(cluster):
                (SELECT count(*) FROM identity.session), (SELECT count(*) FROM policy.control),
                (SELECT count(*) FROM policy."grant")
     """)
-    assert counts.stdout.strip() == "3|1|3|1|2|1|3"
+    assert counts.stdout.strip() == "3|1|3|1|3|1|3"
 
     # Every foreign key starts an index, so a parent change never scans a child table.
     bare = sql("""
