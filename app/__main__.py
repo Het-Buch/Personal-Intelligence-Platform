@@ -1,15 +1,28 @@
 from contextlib import asynccontextmanager
 import logging
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from starlette.exceptions import HTTPException
 import uvicorn
 
-from app.database import DatabasePolicyError, LOCAL_HOST, create_database_engine, driver_summary
+from app import sign_in
+from app.database import DatabasePolicyError, LOCAL_HOST, SIGN_IN_ROLE, create_database_engine, driver_summary
+from app.sign_in import Refused
 
 
 API_PORT = 8000
+BODY_LIMIT = 64 * 1024
+SAFE_HEADERS = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
 log = logging.getLogger("uvicorn.error")
 
 
@@ -21,40 +34,95 @@ def probe_database(engine):
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    engine = create_database_engine()
+    engine, sign_in_engine = create_database_engine(), create_database_engine(SIGN_IN_ROLE)
     try:
-        probe_database(engine)
+        for one in (engine, sign_in_engine):
+            probe_database(one)
         log.info("Synthetic database checked. %s.", driver_summary())
         application.state.database_engine = engine
+        application.state.sign_in_engine = sign_in_engine
         yield
     finally:
-        application.state.database_engine = None
+        application.state.database_engine = application.state.sign_in_engine = None
         engine.dispose()
+        sign_in_engine.dispose()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-app.state.database_engine = None
+app.state.database_engine = app.state.sign_in_engine = None
+app.include_router(sign_in.router)
+
+
+def _refusal(request: Request) -> Refused | None:
+    """Check what every request needs before anything reads its body."""
+    address, headers = f"{LOCAL_HOST}:{API_PORT}", request.headers
+    if headers.getlist("host") != [address]:
+        return Refused(400, "wrong_host", "Open the app at its own address.")
+    changes = request.method not in ("GET", "HEAD")
+    # A browser names where a request comes from. "none" is the person's own address bar.
+    if headers.get("sec-fetch-site", "none") not in ("same-origin", "none") or (
+            changes and headers.getlist("origin") != [f"http://{address}"]):
+        return Refused(403, "wrong_origin", "This request did not come from the app.")
+    if "transfer-encoding" in headers:
+        return Refused(411, "length_needed", "Send the length of the request.")
+    if int(headers.get("content-length", 0)) > BODY_LIMIT:
+        return Refused(413, "too_large", "This request is too large.")
+    return None
+
+
+def _failure(request: Request, error: Exception) -> Refused:
+    """Log where it failed. The text of an error can hold a private value, so it is left out."""
+    place = error.__traceback__
+    while place.tb_next:
+        place = place.tb_next
+    state = getattr(getattr(error, "orig", None), "sqlstate", None)
+    log.error("Request %s failed: %s %s at %s:%s", request.state.request_id, type(error).__name__, state,
+              place.tb_frame.f_code.co_filename, place.tb_lineno)
+    if isinstance(error, (DBAPIError, DatabasePolicyError)):
+        return Refused(503, "unavailable", "The app cannot reach its records now.", retryable=True)
+    return Refused(500, "failed", "Something went wrong.")
 
 
 @app.middleware("http")
-async def require_local_authority(request: Request, call_next):
-    if request.headers.getlist("host") != [f"{LOCAL_HOST}:{API_PORT}"]:
-        return JSONResponse({"detail": "Invalid Host"}, status_code=400)
-    return await call_next(request)
+async def guard(request: Request, call_next):
+    request.state.request_id = uuid4()
+    refusal = _refusal(request)
+    try:
+        response = refusal.answer(request) if refusal else await call_next(request)
+    except Exception as error:
+        response = _failure(request, error).answer(request)
+    response.headers.update(SAFE_HEADERS)
+    return response
+
+
+@app.exception_handler(Refused)
+async def show_refusal(request: Request, refusal: Refused):
+    return refusal.answer(request)
+
+
+@app.exception_handler(RequestValidationError)
+async def show_invalid(request: Request, error: RequestValidationError):
+    # The default answer repeats what was sent, which can be a password. Name only our own fields.
+    fields = {str(one["loc"][-1]) for one in error.errors() if one["type"] not in ("extra_forbidden", "json_invalid")}
+    return Refused(422, "invalid", "Some details are missing or not valid.", fields=sorted(fields)).answer(request)
+
+
+@app.exception_handler(HTTPException)
+async def show_http_error(request: Request, error: HTTPException):
+    return Refused(error.status_code, "not_available", "This is not available.", headers=error.headers).answer(request)
 
 
 @app.get("/v1/health")
 def health(request: Request):
     engine = request.app.state.database_engine
-    headers = {"Cache-Control": "no-store"}
     if engine is not None:
         try:
             probe_database(engine)
         except (DatabasePolicyError, SQLAlchemyError):
             pass
         else:
-            return JSONResponse({"status": "ok"}, headers=headers)
-    return JSONResponse({"status": "unavailable"}, status_code=503, headers=headers)
+            return {"status": "ok"}
+    return JSONResponse({"status": "unavailable"}, status_code=503)
 
 
 if __name__ == "__main__":

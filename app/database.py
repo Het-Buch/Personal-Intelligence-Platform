@@ -14,10 +14,12 @@ SYNTHETIC_DATABASE = "pip_phase1_synthetic"
 API_ROLE = "pip_api"
 MIGRATION_ROLE = "pip_migrator"
 SETUP_ROLE = "pip_setup"
+SIGN_IN_ROLE = "pip_sign_in"
 PASSWORD_KEYS = {
     API_ROLE: "PIP_PHASE1_DB_PASSWORD",
     MIGRATION_ROLE: "PIP_PHASE1_MIGRATION_PASSWORD",
     SETUP_ROLE: "PIP_PHASE1_SETUP_PASSWORD",
+    SIGN_IN_ROLE: "PIP_PHASE1_SIGN_IN_PASSWORD",
 }
 SCHEMA_OWNER = "pip_schema_owner"
 SCOPE_BINDER = "pip_scope_binder"

@@ -2,7 +2,6 @@
 
 from datetime import UTC, datetime
 from getpass import getpass
-import hmac
 import secrets
 import sys
 import time
@@ -13,9 +12,9 @@ from sqlalchemy.exc import DBAPIError
 
 from app import credentials, secret_store
 from app.database import DatabasePolicyError, SETUP_ROLE, create_database_engine
+from app.identity_store import call as _call, clock_is_sound, reserve
 
 
-LIMIT_KEY = "sign-in/limit-key"
 QR_SECONDS = 5 * 60
 CLEAR = "\x1b[2J\x1b[3J\x1b[H"
 CLOSED = "Setup is closed. An owner already exists."
@@ -23,13 +22,6 @@ CLOSED = "Setup is closed. An owner already exists."
 
 class SetupRefused(Exception):
     """Setup stops. The message is safe to show."""
-
-
-def _call(engine, routine: str, *values):
-    """Run one routine in its own committed transaction."""
-    with engine.begin() as connection:
-        marks = ", ".join(["%s"] * len(values))
-        return connection.exec_driver_sql(f"SELECT identity.{routine}({marks})", values).scalar_one()
 
 
 def _proof(setup_secret: str) -> bytes:
@@ -46,15 +38,7 @@ def new_setup_secret(engine) -> str:
 
 def _reserve(engine, login: str):
     """Count this attempt before its proof is checked. The caller clears it after a success."""
-    try:
-        key = secret_store.load(LIMIT_KEY)
-    except LookupError:
-        key = secrets.token_bytes(32)
-        secret_store.save(LIMIT_KEY, key)
-    login_key, source_key = (
-        hmac.digest(key, text.encode(), "sha256") for text in (f"login:{login}", "source:local setup")
-    )
-    attempt = _call(engine, "reserve_attempt", login_key, source_key)
+    attempt = reserve(engine, login, "local setup")
     if attempt is None:
         raise SetupRefused("Too many wrong tries. Wait 15 minutes, then start again.")
     return attempt
@@ -93,7 +77,8 @@ def _prove_authenticator(engine, login, ask, show, clock):
             step = credentials.proved_step(secret, code, now)
             if step is not None:
                 return secret, expires, step, attempt
-            show("That code is not right. Wait for the next one and try again.")
+            show("That code is not right. Wait for the next one and try again. If it keeps failing, "
+                 "check the clock of this computer.")
 
 
 def _was_created(engine, reference, error) -> bool:
@@ -110,6 +95,8 @@ def _was_created(engine, reference, error) -> bool:
 def enrol(engine, ask, ask_hidden, show, clock=time.time) -> None:
     if not _call(engine, "setup_is_open"):
         raise SetupRefused(CLOSED)
+    if not clock_is_sound(engine, clock):
+        raise SetupRefused("The clock of this computer looks wrong. Set the right time, then start again.")
     try:
         address = ask("Gmail address: ").strip()
         login = credentials.login_name(address)

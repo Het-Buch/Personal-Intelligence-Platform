@@ -130,6 +130,7 @@ def cluster(request, tmp_path):
     password = secrets.token_hex(32)
     api_password = secrets.token_hex(32)
     migration_password = secrets.token_hex(32)
+    sign_in_password = secrets.token_hex(32)
     cluster_path = tmp_path / "data"
     password_file = tmp_path / "password"
     assert_port_closed(DB_PORT)
@@ -165,7 +166,7 @@ def cluster(request, tmp_path):
         }
         base_env["PIP_PHASE1_DB_PORT"] = str(DB_PORT)
         admin_env = {**base_env, "PGPASSWORD": password}
-        api_env = {**base_env, "PIP_PHASE1_DB_PASSWORD": api_password}
+        api_env = {**base_env, "PIP_PHASE1_DB_PASSWORD": api_password, "PIP_PHASE1_SIGN_IN_PASSWORD": sign_in_password}
         migration_env = {**base_env, "PIP_PHASE1_MIGRATION_PASSWORD": migration_password}
         client = [
             binaries / "psql.exe", "-X", "-w", "-h", "127.0.0.1",
@@ -176,6 +177,7 @@ def cluster(request, tmp_path):
             *client,
             input_text=f"""
                 CREATE ROLE pip_api LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{api_password}';
+                CREATE ROLE pip_sign_in LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{sign_in_password}';
                 CREATE ROLE pip_worker LOGIN NOSUPERUSER NOBYPASSRLS;
                 CREATE ROLE pip_setup LOGIN NOSUPERUSER NOBYPASSRLS;
                 CREATE ROLE pip_migrator LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{migration_password}';
@@ -186,7 +188,7 @@ def cluster(request, tmp_path):
                 CREATE DATABASE {DATABASE} OWNER pip_schema_owner TEMPLATE template0
                     LOCALE_PROVIDER icu ICU_LOCALE 'tr-TR';
                 REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC;
-                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_worker, pip_setup, pip_migrator;
+                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_sign_in, pip_worker, pip_setup, pip_migrator;
             """,
             env=admin_env,
         )
@@ -706,9 +708,11 @@ def test_identity_owner_scope(cluster):
     """).stdout.splitlines()
     locked, add = "binder_lock binder_read", "identity_add"
     assert sorted(tables) == sorted(f"{name}|pip_schema_owner|t|{policies}" for name, policies in {
-        "identity.account": f"{locked} {add} identity_read", "identity.auth_failure": "identity_all",
-        "identity.challenge": "", "identity.factor": f"{add} identity_read", "identity.membership": f"{locked} {add}",
-        "identity.owner_setting": f"{add} scope_read", "identity.session": locked, "identity.setup_approval": "identity_all",
+        "identity.account": f"{locked} {add} identity_lock identity_read", "identity.auth_failure": "identity_all",
+        "identity.challenge": "identity_all", "identity.factor": f"{add} identity_change identity_read",
+        "identity.membership": f"{locked} {add} identity_lock identity_read",
+        "identity.owner_setting": f"{add} scope_read", "identity.session": f"{locked} identity_all",
+        "identity.setup_approval": "identity_all",
         "identity.transaction_scope": "binder_add binder_read", "identity.workspace": f"binder_read {add}",
         "policy.control": f"{locked} {add}", 'policy."grant"': locked, "runtime.audit_event": f"{add} scope_add",
         "runtime.job": f"{locked} scope_read", "runtime.schedule": "",
@@ -739,17 +743,29 @@ def test_identity_owner_scope(cluster):
                 "runtime.job")
     routines = [f"identity.{name}" for name in (
         "clear_attempt", "create_first_owner", "open_setup", "reserve_attempt", "secret_is_linked", "setup_is_approved",
-        "setup_is_open")]
+        "setup_is_open", "sound_clock")]
+    sign_in = [f"identity.{name}" for name in (
+        "count_code_try", "end_session", "finish_sign_in", "open_challenge", "sign_in_account", "touch_session")]
     expected = {
         ("pip_setup", "USAGE"): ["identity"],
         ("pip_setup", "EXECUTE"): routines,
+        ("pip_sign_in", "USAGE"): ["identity"],
+        ("pip_sign_in", "EXECUTE"): [*sign_in, "identity.reserve_attempt", "identity.sound_clock"],
         ("pip_identity", "USAGE"): ["identity", "policy", "runtime"],
-        ("pip_identity", "EXECUTE"): routines,
-        ("pip_identity", "SELECT"): ["identity.account.id", "identity.auth_failure", "identity.factor.secret_ref",
-                                     "identity.setup_approval"],
-        ("pip_identity", "DELETE"): ["identity.auth_failure", "identity.setup_approval"],
+        ("pip_identity", "EXECUTE"): [*routines, *sign_in],
+        ("pip_identity", "SELECT"): [
+            "identity.auth_failure", "identity.challenge", "identity.session", "identity.setup_approval",
+            *columns("identity.account", "credential_generation id login password_hash state"),
+            *columns("identity.factor", "account_id id kind last_step revoked_at secret_ref"),
+            *columns("identity.membership", "id owner_id principal_id state workspace_id"),
+        ],
+        ("pip_identity", "UPDATE"): [
+            "identity.account.id", "identity.membership.id", "identity.factor.last_step",
+            *columns("identity.challenge", "consumed_at tries"), *columns("identity.session", "revoked_at seen_at"),
+        ],
+        ("pip_identity", "DELETE"): ["identity.auth_failure", "identity.challenge", "identity.setup_approval"],
         ("pip_identity", "INSERT"): [
-            "identity.auth_failure", "identity.setup_approval.proof_hash",
+            "identity.auth_failure", "identity.challenge", "identity.session", "identity.setup_approval.proof_hash",
             *columns("identity.account", "id login password_hash state"),
             *columns("identity.workspace", "finance_home id name owner_id state"),
             *columns("identity.membership", "id owner_id principal_id role state workspace_id"),
