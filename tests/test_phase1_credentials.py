@@ -1,0 +1,50 @@
+import re
+
+import pytest
+
+from app import credentials
+
+
+RFC_SECRET = b"12345678901234567890"
+
+
+# RFC 6238 appendix B, SHA-1. A six-digit code is the end of the published eight digits.
+@pytest.mark.parametrize(("now", "published"), [
+    (59, "94287082"), (1111111109, "07081804"), (1111111111, "14050471"),
+    (1234567890, "89005924"), (2000000000, "69279037"), (20000000000, "65353130"),
+])
+def test_authenticator_code_matches_rfc_6238(now, published):
+    assert credentials.proved_step(RFC_SECRET, published[-6:], now) == now // 30
+
+
+def test_only_the_current_and_previous_steps_are_accepted():
+    code = "287082"  # Step 1, from 30 up to 60 seconds.
+    assert [credentials.proved_step(RFC_SECRET, code, now) for now in (29.9, 30, 59.9, 60, 89.9, 90)] == [
+        None, 1, 1, 1, 1, None,
+    ]
+    for wrong in ("", "28708", "2870820", "287083", "２８７０８２"):
+        assert credentials.proved_step(RFC_SECRET, wrong, 59) is None
+
+
+def test_password_rules_and_verification(monkeypatch):
+    with pytest.raises(ValueError) as refused:
+        credentials.hash_password("fourteen marks")
+    assert "fourteen marks" not in str(refused.value)
+
+    stored = credentials.hash_password("caf\u00e9 fifteen ok")
+    assert stored.startswith("$argon2id$") and stored != credentials.hash_password("caf\u00e9 fifteen ok")
+    assert credentials.verify_password(stored, "cafe\u0301 fifteen ok")
+    assert not credentials.verify_password(stored, "caf\u00e9 fifteen OK")
+
+    monkeypatch.setattr(credentials, "_DECOY", stored)
+    assert not credentials.verify_password(None, "caf\u00e9 fifteen ok")
+
+
+def test_recovery_codes():
+    codes = credentials.new_recovery_codes()
+    assert len(set(codes)) == 10
+    assert all(re.fullmatch(r"([2-9B-DF-HJKMNP-TV-Z]{5}-?){3}", code) for code in codes)
+    typed = codes[0].lower().replace("-", " ")
+    stored = credentials.hash_password(credentials.plain_recovery_code(codes[0]))
+    assert credentials.verify_password(stored, credentials.plain_recovery_code(typed))
+    assert not credentials.verify_password(stored, credentials.plain_recovery_code(codes[1]))
