@@ -48,3 +48,23 @@ def test_recovery_codes():
     stored = credentials.hash_password(credentials.plain_recovery_code(codes[0]))
     assert credentials.verify_password(stored, credentials.plain_recovery_code(typed))
     assert not credentials.verify_password(stored, credentials.plain_recovery_code(codes[1]))
+
+
+@pytest.mark.parametrize(("address", "login"), [
+    ("Owner.One@Gmail.com", "ownerone@gmail.com"),
+    ("owner.one@outlook.com", "owner.one@outlook.com"),
+    ("owner_1@yahoo.com", "owner_1@yahoo.com"),
+])
+def test_one_login_name_for_each_mailbox(address, login):
+    assert credentials.login_name(address) == login
+
+
+@pytest.mark.parametrize("address", [
+    "owner+shop@gmail.com", "owner-shop@yahoo.com", "owner@mail.gmail.com", "owner@gmail.com.example",
+    "owner@tempmail.example", "owner..one@gmail.com", ".owner@gmail.com", "owner@gmail.com\n", " owner@gmail.com",
+    "\u043ewner@gmail.com", "\u212aeeper@gmail.com", "@gmail.com", "owner", "a" * 65 + "@outlook.com",
+])
+def test_aliases_and_other_mail_services_are_refused(address):
+    with pytest.raises(ValueError) as refused:
+        credentials.login_name(address)
+    assert address not in str(refused.value)

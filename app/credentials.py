@@ -1,6 +1,7 @@
-"""Check passwords, authenticator codes and recovery codes for local sign-in."""
+"""Check login names, passwords, authenticator codes and recovery codes for local sign-in."""
 
 import hmac
+import re
 import secrets
 from threading import Lock
 from unicodedata import normalize
@@ -9,6 +10,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 
 
+MAIL_DOMAINS = frozenset({"gmail.com", "outlook.com", "yahoo.com", "rediffmail.com"})
 MIN_PASSWORD_LENGTH = 15
 RECOVERY_MARKS = "23456789BCDFGHJKMNPQRSTVWXYZ"
 
@@ -17,6 +19,22 @@ _hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=1)
 _DECOY = _hasher.hash(secrets.token_hex())
 # ponytail: one check at a time holds memory to 64 MiB. Raise it when people wait to sign in.
 _one_check = Lock()
+
+
+def login_name(address: str) -> str:
+    """Return one spelling for each mailbox. Refuse aliases and unlisted mail services.
+
+    This shows neither that the mailbox is approved nor that the person controls it.
+    """
+    match = re.fullmatch(r"([A-Za-z0-9]+(?:[._][A-Za-z0-9]+)*)@([A-Za-z.]+)", address)
+    if not match or len(match[1]) > 64 or match[2].lower() not in MAIL_DOMAINS:
+        raise ValueError(
+            "Use a plain address from " + ", ".join(sorted(MAIL_DOMAINS)) + ", with no plus or hyphen."
+        )
+    name, domain = match[1].lower(), match[2].lower()
+    if domain == "gmail.com":
+        name = name.replace(".", "")
+    return f"{name}@{domain}"
 
 
 def hash_password(password: str) -> str:
