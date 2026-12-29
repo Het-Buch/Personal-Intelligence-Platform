@@ -1,18 +1,27 @@
 """Check login names, passwords, authenticator codes and recovery codes for local sign-in."""
 
+from base64 import b32encode
+from functools import cache
+from hashlib import sha256
 import hmac
+from io import StringIO
 import logging
+from pathlib import Path
 import re
 import secrets
 from threading import Lock
 from unicodedata import normalize
+from urllib.parse import quote
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
+import segno
 
 
 log = logging.getLogger("uvicorn.error")
 RECOVERY_MARKS = "23456789BCDFGHJKMNPQRSTVWXYZ"
+ISSUER = "Personal Intelligence Platform"
+COMMON_PASSWORDS = Path(__file__).with_name("common_passwords.txt")
 
 # About 0.4 seconds a check on the owner's laptop.
 _hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=1)
@@ -50,10 +59,18 @@ def _usable(password: str) -> str | None:
     return password if 15 <= len(password) <= 1024 else None
 
 
+@cache
+def _common_passwords() -> frozenset[str]:
+    return frozenset(COMMON_PASSWORDS.read_text(encoding="ascii").splitlines())
+
+
 def hash_password(password: str) -> str:
+    """Refuse a common password in any mix of capitals, then hash the password as typed."""
     password = _usable(password)
     if password is None:
         raise ValueError("Use a password of 15 to 1,024 ordinary characters.")
+    if sha256(password.casefold().encode()).hexdigest()[:16] in _common_passwords():
+        raise ValueError("This is on a public list of common passwords. Choose another one.")
     with _one_check:
         return _hasher.hash(password)
 
@@ -76,6 +93,19 @@ def verify_password(stored: str | None, password: str) -> bool:
     except VerifyMismatchError:
         return False
     return stored is not None
+
+
+def authenticator_address(login: str, secret: bytes) -> str:
+    """Return the text of the setup QR. It contains the secret, so never log or store it."""
+    issuer = quote(ISSUER)
+    return f"otpauth://totp/{issuer}:{quote(login)}?secret={b32encode(secret).decode()}&issuer={issuer}"
+
+
+def qr_drawing(text: str) -> str:
+    """Draw a QR for a terminal in white on black, whatever colours the terminal uses."""
+    drawing = StringIO()
+    segno.make(text, micro=False).terminal(drawing, border=4, compact=True)
+    return "\n".join(f"\x1b[97;40m{line}\x1b[0m" for line in drawing.getvalue().splitlines())
 
 
 def _authenticator_code(secret: bytes, step: int) -> str:

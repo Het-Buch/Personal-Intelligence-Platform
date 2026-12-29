@@ -1,11 +1,15 @@
 import re
 from unicodedata import normalize
+from urllib.parse import parse_qs, unquote, urlsplit
+from uuid import uuid4
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 import pytest
+import segno
+from win32ctypes.pywin32 import pywintypes
 
-from app import credentials
+from app import credentials, secret_store
 
 
 RFC_SECRET = b"12345678901234567890"
@@ -140,3 +144,68 @@ def test_unknown_account_costs_one_full_check(monkeypatch):
     monkeypatch.setattr(credentials, "_hasher", Hasher())
     assert not credentials.verify_password(None, "fifteen marks ok")
     assert checked == [credentials._DECOY]
+
+
+@pytest.mark.parametrize("password", ["passwordpassword", "PasswordPassword", "123456789012345", "qwertyuiopasdfghjkl"])
+def test_common_password_is_refused_without_repeating_it(monkeypatch, password):
+    monkeypatch.setattr(credentials, "_hasher", None)
+    with pytest.raises(ValueError, match="common passwords") as refused:
+        credentials.hash_password(password)
+    assert password not in str(refused.value)
+
+
+def test_common_password_list_holds_only_digests():
+    lines = credentials.COMMON_PASSWORDS.read_text(encoding="ascii").splitlines()
+    digests = [line for line in lines if not line.startswith("#")]
+    assert len(set(digests)) == len(digests) >= 3000
+    assert all(re.fullmatch("[0-9a-f]{16}", digest) for digest in digests)
+
+
+def test_authenticator_address_and_qr():
+    address = credentials.authenticator_address("ownerone@gmail.com", RFC_SECRET)
+    parts = urlsplit(address)
+    assert (parts.scheme, parts.netloc, unquote(parts.path)) == (
+        "otpauth", "totp", "/Personal Intelligence Platform:ownerone@gmail.com")
+    assert parse_qs(parts.query) == {
+        "secret": ["GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"], "issuer": ["Personal Intelligence Platform"]}
+
+    # Read the drawing back, two rows to a line. Light marks are drawn, so it needs a dark background.
+    drawn = []
+    for line in credentials.qr_drawing(address).splitlines():
+        assert line.startswith("\x1b[97;40m") and line.endswith("\x1b[0m")
+        marks = line.removeprefix("\x1b[97;40m").removesuffix("\x1b[0m")
+        drawn += [[mark not in light for mark in marks] for light in ("\u2588\u2580", "\u2588\u2584")]
+    expected = [[bool(cell) for cell in row] for row in segno.make(address, micro=False).matrix_iter(border=4)]
+    assert drawn[:len(expected)] == expected
+
+
+@pytest.fixture
+def secret_name(monkeypatch):
+    monkeypatch.setattr(secret_store, "PREFIX", "PIP test")
+    name = f"authenticator/{uuid4()}"
+    yield name
+    secret_store.remove(name)
+
+
+def test_secret_store_keeps_replaces_and_removes(secret_name):
+    with pytest.raises(LookupError):
+        secret_store.load(secret_name)
+    for secret in (bytes(range(20)), b"\x00" * 32):
+        secret_store.save(secret_name, secret)
+        assert secret_store.load(secret_name) == secret
+    secret_store.remove(secret_name)
+    secret_store.remove(secret_name)
+    with pytest.raises(LookupError) as missing:
+        secret_store.load(secret_name)
+    assert secret_name not in str(missing.value)
+
+
+def test_secret_store_reports_other_failures(monkeypatch):
+    def refuse(*_):
+        raise pywintypes.error(5, "CredRead", "Access is denied")
+
+    monkeypatch.setattr(secret_store.win32cred, "CredRead", refuse)
+    monkeypatch.setattr(secret_store.win32cred, "CredDelete", refuse)
+    for call in (secret_store.load, secret_store.remove):
+        with pytest.raises(pywintypes.error, match="Access is denied"):
+            call("authenticator/any")
