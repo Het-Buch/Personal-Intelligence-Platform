@@ -76,6 +76,42 @@ def running_api(env, tmp_path):
     assert LIBPQ_DIAGNOSTIC in app_log.read_text(encoding="utf-8")
 
 
+def uid(number):
+    return f"'00000000-0000-4000-8000-{number:012}'"
+
+
+def insert(table, **values):
+    return f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join(map(str, values.values()))})"
+
+
+def assert_refused(client, env, refusals):
+    """One client runs them all. Each prints the error code of its last statement."""
+    script = "".join(
+        f"BEGIN;\n{statement};\n\\echo code :SQLSTATE\nROLLBACK;\n" for statement, _ in refusals
+    )
+    tried = run(*client, "-q", input_text="\\set ON_ERROR_STOP off\n" + script, env=env)
+    codes = [line.removeprefix("code ") for line in tried.stdout.splitlines() if line.startswith("code ")]
+    assert list(zip(codes, refusals, strict=True)) == [(code, (text, code)) for text, code in refusals], tried.stderr
+
+
+def wait_for(sql, state):
+    deadline = time.monotonic() + 10
+    while sql(f"SELECT count(*) FROM pg_stat_activity WHERE {state}").stdout.strip() != "1":
+        assert time.monotonic() < deadline, f"No client reached: {state}"
+
+
+@contextmanager
+def held(client, env, sql, statement):
+    """Leave the statement in an open transaction, then roll it back."""
+    with subprocess.Popen([*client, "-q"], cwd=ROOT, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as holder:
+        holder.stdin.write(f"BEGIN;\n{statement};\n")
+        holder.stdin.flush()
+        wait_for(sql, "state = 'idle in transaction' AND backend_xid IS NOT NULL")
+        yield holder
+        holder.stdin.close()
+
+
 @pytest.fixture
 def cluster(request, tmp_path):
     assert not ctypes.windll.shell32.IsUserAnAdmin(), "Run tests as a standard user."
@@ -129,13 +165,15 @@ def cluster(request, tmp_path):
             *client,
             input_text=f"""
                 CREATE ROLE pip_api LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{api_password}';
+                CREATE ROLE pip_worker LOGIN NOSUPERUSER NOBYPASSRLS;
                 CREATE ROLE pip_migrator LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{migration_password}';
                 CREATE ROLE pip_schema_owner NOLOGIN;
-                GRANT pip_schema_owner TO pip_migrator WITH INHERIT FALSE, SET TRUE;
+                CREATE ROLE pip_scope_binder NOLOGIN;
+                GRANT pip_schema_owner, pip_scope_binder TO pip_migrator WITH INHERIT FALSE, SET TRUE;
                 CREATE DATABASE {DATABASE} OWNER pip_schema_owner TEMPLATE template0
                     LOCALE_PROVIDER icu ICU_LOCALE 'tr-TR';
                 REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC;
-                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_migrator;
+                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_worker, pip_migrator;
             """,
             env=admin_env,
         )
@@ -210,7 +248,12 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path):
         "GRANT pip_migrator TO pip_api WITH INHERIT FALSE, SET FALSE",
         "REVOKE pip_migrator FROM pip_api",
     ))
-    cases.append(("ALTER ROLE pip_schema_owner LOGIN", "ALTER ROLE pip_schema_owner NOLOGIN"))
+    for role in ("pip_schema_owner", "pip_scope_binder"):
+        cases += [
+            (f"ALTER ROLE {role} {flag}", f"ALTER ROLE {role} NO{flag}")
+            for flag in ("LOGIN", "SUPERUSER", "BYPASSRLS", "CREATEROLE")
+        ]
+        cases.append((f"GRANT pg_read_all_data TO {role}", f"REVOKE pg_read_all_data FROM {role}"))
     startup = (
         "import asyncio\n"
         "from app.__main__ import app, lifespan\n"
@@ -372,37 +415,11 @@ def test_identity_sign_in_and_permission_tables(cluster):
     def sql(statement, *, check=True):
         return run(*client, "-v", "VERBOSITY=verbose", "-c", statement, env=admin_env, check=check)
 
-    # Owner, forced row security, policy count, then any access for the two login roles or PUBLIC.
-    tables = sql("""
-        SELECT c.oid::regclass, pg_get_userbyid(relowner), relrowsecurity AND relforcerowsecurity,
-               (SELECT count(*) FROM pg_policy WHERE polrelid = c.oid),
-               has_table_privilege('pip_api', c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-               OR has_table_privilege('pip_migrator', c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-        FROM pg_class AS c WHERE relkind = 'r' AND relnamespace IN ('identity'::regnamespace, 'policy'::regnamespace)
-        ORDER BY 1::text
-    """).stdout.splitlines()
-    names = ["account", "challenge", "factor", "membership", "owner_setting", "session", "workspace"]
-    names = [f"identity.{name}" for name in names] + ["policy.control", 'policy."grant"']
-    assert sorted(tables) == sorted(f"{name}|pip_schema_owner|t|0|f" for name in names)
-    routines = sql("""
-        SELECT bool_or(has_function_privilege('pip_api', oid, 'EXECUTE')),
-               has_schema_privilege('pip_api', 'policy', 'USAGE')
-        FROM pg_proc WHERE pronamespace IN ('identity'::regnamespace, 'policy'::regnamespace)
-    """)
-    assert routines.stdout.strip() == "f|f"
-
-    def uid(number):
-        return f"'00000000-0000-4000-8000-{number:012}'"
-
     one, two, home, side, other = (uid(number) for number in (1, 2, 11, 12, 21))
     member, side_member, other_member = uid(31), uid(32), uid(33)
     old, current, late = uid(51), uid(52), uid(53)
     good_hash = "'$argon2id$v=19$m=65536,t=3,p=1$bQHtEPEqGMHjJiQyFW2GTw$ztEcMhKqwWt2xjNeylbX1Kd/VogrWKrkG+lOLSX7YYQ'"
     digest = "sha256(gen_random_uuid()::text::bytea)"
-
-    def insert(table, **values):
-        columns = ", ".join(values)
-        return f"INSERT INTO {table} ({columns}) VALUES ({', '.join(map(str, values.values()))})"
 
     def scoped(table, owner=one, workspace=home, **values):
         return insert(table, id="gen_random_uuid()", owner_id=owner, workspace_id=workspace, **values)
@@ -589,45 +606,23 @@ def test_identity_sign_in_and_permission_tables(cluster):
         (grant(principal_id=one, revision=3, target_kind="'a b'"), check),
         (grant(principal_id=one, revision=3, expires_at="now()"), check),
     )
-    # One client runs them all. Each prints the error code of its last statement.
-    script = "".join(
-        f"BEGIN;\n{statement};\n\\echo code :SQLSTATE\nROLLBACK;\n" for statement, _ in refusals
-    )
-    tried = run(*client, "-q", input_text="\\set ON_ERROR_STOP off\n" + script, env=admin_env)
-    codes = [line.removeprefix("code ") for line in tried.stdout.splitlines() if line.startswith("code ")]
-    assert list(zip(codes, refusals, strict=True)) == [(code, (text, code)) for text, code in refusals], tried.stderr
-
-    @contextmanager
-    def held(statement):
-        """Leave the statement in an open transaction, then roll it back."""
-        with subprocess.Popen([*client, "-q"], cwd=ROOT, env=admin_env, text=True, stdin=subprocess.PIPE,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as holder:
-            holder.stdin.write(f"BEGIN;\n{statement};\n")
-            holder.stdin.flush()
-            wait_for("state = 'idle in transaction' AND backend_xid IS NOT NULL")
-            yield
-            holder.stdin.close()
-
-    def wait_for(state):
-        deadline = time.monotonic() + 10
-        while sql(f"SELECT count(*) FROM pg_stat_activity WHERE {state}").stdout.strip() != "1":
-            assert time.monotonic() < deadline, f"No client reached: {state}"
+    assert_refused(client, admin_env, refusals)
 
     # Issuing a session and revoking its membership wait for each other.
     issue_other = session(account_id=two, membership_id=other_member)
     revoke_other = change("identity.membership", f"{revoke} WHERE id = {other_member}")
     for first, second in ((issue_other, revoke_other), (revoke_other, issue_other)):
-        with held(first):
+        with held(client, admin_env, sql, first):
             blocked = sql(f"SET lock_timeout = '300ms'; {second}", check=False)
         assert blocked.returncode != 0 and "55P03" in blocked.stderr, blocked.stderr
 
     # A client that starts in time but waits for the row until after the deadline is refused.
     sql(challenge(id=late, expires_at="now() + interval '3 seconds'"))
     consume = change("identity.challenge", f"consumed_at = now() WHERE id = {late}")
-    with held(f"SELECT FROM identity.challenge WHERE id = {late} FOR UPDATE"):
+    with held(client, admin_env, sql, f"SELECT FROM identity.challenge WHERE id = {late} FOR UPDATE"):
         waiting = subprocess.Popen([*client, "-v", "VERBOSITY=verbose", "-c", consume], cwd=ROOT, env=admin_env,
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        wait_for("wait_event_type = 'Lock'")
+        wait_for(sql, "wait_event_type = 'Lock'")
         assert sql(f"SELECT expires_at > now() FROM identity.challenge WHERE id = {late}").stdout.strip() == "t"
         time.sleep(3)
     _, refused = waiting.communicate(timeout=20)
@@ -659,13 +654,481 @@ def test_identity_sign_in_and_permission_tables(cluster):
     assert counts.stdout.strip() == "3|1|3|1|3|1|3"
 
     # Every foreign key starts an index, so a parent change never scans a child table.
+    # From the owner scope on, the index covers all its columns.
     bare = sql("""
-        SELECT conrelid::regclass, conname FROM pg_constraint AS k
-        WHERE contype = 'f' AND connamespace IN ('identity'::regnamespace, 'policy'::regnamespace)
+        SELECT conrelid::regclass, conname FROM (
+            SELECT *, CASE WHEN conrelid = 'identity.transaction_scope'::regclass OR connamespace = 'runtime'::regnamespace
+                      THEN cardinality(conkey) ELSE 1 END AS width FROM pg_constraint
+        ) AS k
+        WHERE contype = 'f' AND connamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
           AND NOT EXISTS (
               SELECT 1 FROM pg_index AS i WHERE i.indrelid = k.conrelid
-              AND (i.indpred IS NULL OR pg_get_expr(i.indpred, i.indrelid) = '(principal_id IS NOT NULL)')
-              AND (i.indkey::int2[])[0] = ANY (k.conkey)
+              AND (i.indpred IS NULL OR pg_get_expr(i.indpred, i.indrelid) LIKE '(%_id IS NOT NULL)')
+              AND i.indnkeyatts >= k.width AND (i.indkey::int2[])[0:k.width - 1] <@ k.conkey
           )
     """)
     assert bare.stdout.strip() == ""
+
+
+@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
+def test_identity_owner_scope(cluster):
+    _, api_env, migration_env, client, admin_env = cluster
+    run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env)
+
+    def sql(statement, *, check=True):
+        return run(*client, "-v", "VERBOSITY=verbose", "-c", statement, env=admin_env, check=check)
+
+    # Every table keeps forced row security. These are all the policies.
+    tables = sql("""
+        SELECT c.oid::regclass, pg_get_userbyid(relowner), relrowsecurity AND relforcerowsecurity,
+               (SELECT string_agg(polname, ' ' ORDER BY polname) FROM pg_policy WHERE polrelid = c.oid)
+        FROM pg_class AS c WHERE relkind = 'r' AND relnamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
+    """).stdout.splitlines()
+    locked = "binder_lock binder_read"
+    assert sorted(tables) == sorted(f"{name}|pip_schema_owner|t|{policies}" for name, policies in {
+        "identity.account": locked, "identity.challenge": "", "identity.factor": "", "identity.membership": locked,
+        "identity.owner_setting": "scope_read", "identity.session": locked,
+        "identity.transaction_scope": "binder_add binder_read", "identity.workspace": "binder_read",
+        "policy.control": locked, 'policy."grant"': locked, "runtime.audit_event": "scope_add",
+        "runtime.job": f"{locked} scope_read", "runtime.schedule": "",
+    }.items())
+    # These are all the rights of every role except the owner, on tables, columns, routines and schemas.
+    rights = sql("""
+        WITH found (thing, acl) AS (
+            SELECT oid::regclass::text, relacl FROM pg_class
+            WHERE relnamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
+            UNION ALL SELECT attrelid::regclass || '.' || attname, attacl FROM pg_attribute WHERE attrelid >= 16384
+            UNION ALL SELECT oid::regproc::text, COALESCE(proacl, acldefault('f', proowner)) FROM pg_proc
+            WHERE pronamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
+            UNION ALL SELECT nspname, nspacl FROM pg_namespace WHERE nspname IN ('identity', 'policy', 'runtime')
+        ), entry AS (
+            SELECT CASE grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(grantee) END AS role, privilege_type, thing
+            FROM found, aclexplode(acl)
+        )
+        SELECT role, privilege_type, string_agg(thing, ' ' ORDER BY thing COLLATE "C") FROM entry
+        WHERE role <> 'pip_schema_owner' GROUP BY role, privilege_type
+    """).stdout.splitlines()
+
+    def columns(table, names):
+        return [f"{table}.{name}" for name in names.split()]
+
+    readers = [f"identity.scope_{name}" for name in ("job", "owner", "principal", "workspace")]
+    audit = columns("runtime.audit_event", "correlation_id id outcome reason_code target_token use_case")
+    lockable = ("identity.account", "identity.membership", "identity.session", "policy.control", 'policy."grant"',
+                "runtime.job")
+    expected = {
+        ("pip_api", "USAGE"): ["identity", "runtime"],
+        ("pip_worker", "USAGE"): ["identity", "runtime"],
+        ("pip_scope_binder", "USAGE"): ["identity", "policy", "runtime"],
+        ("pip_api", "EXECUTE"): [*readers, "identity.bind_session"],
+        ("pip_worker", "EXECUTE"): [*readers, "identity.bind_job"],
+        ("pip_scope_binder", "EXECUTE"): [*readers, "identity.bind_job", "identity.bind_session"],
+        ("pip_api", "INSERT"): audit,
+        ("pip_worker", "INSERT"): audit,
+        ("pip_scope_binder", "INSERT"): ["identity.transaction_scope"],
+        ("pip_api", "SELECT"): ["identity.owner_setting", *columns(
+            "runtime.job", "attempts created_at due_at id kind period_key state")],
+        ("pip_worker", "SELECT"): ["identity.owner_setting"],
+        ("pip_scope_binder", "SELECT"): [
+            "identity.transaction_scope",
+            *columns("identity.workspace", "id state"),
+            *columns("identity.account", "credential_generation id state"),
+            *columns("identity.membership", "id owner_id principal_id state workspace_id"),
+            *columns("identity.session", "account_id expires_at generation id membership_id revoked_at seen_at token_hash"),
+            *columns("policy.control", "authority_generation id owner_id privacy_generation stopped workspace_id"),
+            *columns('policy."grant"', "expires_at id owner_id purpose revoked_at service_key target_kind target_ref "
+                                       "valid_from workspace_id"),
+            *columns("runtime.job", "authority_generation grant_id id kind lease_expires_at lease_proof_hash lease_token "
+                                    "owner_id principal_id privacy_generation state workspace_id"),
+        ],
+        ("pip_scope_binder", "UPDATE"): [f"{table}.id" for table in lockable],
+    }
+    assert sorted(rights) == sorted(f"{role}|{right}|{' '.join(sorted(things))}"
+                                    for (role, right), things in expected.items())
+
+    one, two = uid(1), uid(2)
+    home, side, other = uid(11), uid(12), uid(21)
+    member, side_member, other_member = uid(31), uid(32), uid(33)
+    session_one, session_side, session_two = uid(51), uid(52), uid(53)
+    good_hash = "'$argon2id$v=19$m=65536,t=3,p=1$bQHtEPEqGMHjJiQyFW2GTw$ztEcMhKqwWt2xjNeylbX1Kd/VogrWKrkG+lOLSX7YYQ'"
+    hour = "now() + interval '1 hour'"
+
+    def raw(name):
+        """A made-up 32-byte proof. The tables hold only its hash."""
+        return f"sha256('{name}')"
+
+    def scoped(table, owner=one, workspace=home, **values):
+        return insert(table, **{"id": "gen_random_uuid()", "owner_id": owner, "workspace_id": workspace, **values})
+
+    def session(number, account, membership, name):
+        return insert("identity.session", id=number, account_id=account, membership_id=membership,
+                      token_hash=f"sha256({raw(name)})", auth_level=2, generation=1, password_verified_at="now()",
+                      code_verified_at="now()", seen_at="now()", expires_at=hour)
+
+    def grant(number, **values):
+        return scoped('policy."grant"', **{
+            "id": number, "service_key": "'job_runner'", "purpose": "'test_run'",
+            "target_kind": "'identity.workspace'", "target_ref": home, "valid_from": "now()", **values,
+        })
+
+    def job(number, **values):
+        return scoped("runtime.job", **{
+            "id": number, "kind": "'test_run'", "occurrence_key": f"'{number[-5:-1]}'", "period_key": "'2026-12-30'",
+            "authority_generation": 1, "privacy_generation": 1, "input_revision": 1, "input": "'{}'",
+            "due_at": "now()", **values,
+        })
+
+    def lease(number, name, seconds=600, **values):
+        fields = {"state": "'running'", "lease_token": "lease_token + 1", "attempts": "attempts + 1",
+                  "lease_expires_at": f"clock_timestamp() + interval '{seconds} seconds'",
+                  "lease_proof_hash": f"sha256({raw(name)})", **values}
+        return f"UPDATE runtime.job SET {', '.join(f'{k} = {v}' for k, v in fields.items())} WHERE id = {number}"
+
+    own_job, granted_job, other_job, waiting_job = uid(71), uid(72), uid(73), uid(74)
+    good_grant = uid(61)
+    # Each has one fault. The job that uses grant n has the number n + 100.
+    bad_grants = {
+        62: {"service_key": "'price_reader'"},
+        63: {"purpose": "'other_run'"},
+        64: {"target_kind": "'ingest.source'"},
+        65: {"target_ref": side},
+        66: {"valid_from": hour},
+        67: {"valid_from": "now() - interval '2 hours'", "expires_at": "now() - interval '1 hour'"},
+        68: {"revoked_at": "now()"},
+        69: {"service_key": "NULL", "principal_id": one},
+    }
+    sql(";".join([
+        *(insert("identity.account", id=number, login=f"'{name}@example.invalid'", password_hash=good_hash, state="'active'")
+          for number, name in ((one, "owner-iris"), (two, "owner-two"))),
+        insert("identity.workspace", id=home, owner_id=one, name="'Home'", state="'active'", finance_home="true"),
+        insert("identity.workspace", id=side, owner_id=one, name="'Side'", state="'active'"),
+        insert("identity.workspace", id=other, owner_id=two, name="'Other'", state="'active'", finance_home="true"),
+        *(scoped("identity.membership", owner, place, id=number, principal_id=owner, role="'owner'", state="'active'")
+          for owner, place, number in ((one, home, member), (one, side, side_member), (two, other, other_member))),
+        scoped("identity.owner_setting", stock_cap_inr=1000),
+        scoped("identity.owner_setting", two, other, stock_cap_inr=2000),
+        scoped("policy.control", stopped="false"),
+        scoped("policy.control", one, side),
+        scoped("policy.control", two, other, stopped="false"),
+        session(session_one, one, member, "one"),
+        session(session_side, one, side_member, "side"),
+        session(session_two, two, other_member, "two"),
+        grant(good_grant),
+        *(grant(uid(number), revision=number, **values) for number, values in bad_grants.items()),
+        job(own_job, principal_id=one),
+        job(granted_job, grant_id=good_grant),
+        job(waiting_job, grant_id=good_grant),
+        job(other_job, owner=two, workspace=other, principal_id=two),
+        lease(own_job, "own-job"),
+        lease(granted_job, "granted-job"),
+        lease(other_job, "other-job"),
+        *(job(uid(number + 100), grant_id=uid(number)) for number in bad_grants),
+        *(lease(uid(number + 100), f"bad-{number}") for number in bad_grants),
+    ]))
+
+    logins = {"pip_api": api_env["PIP_PHASE1_DB_PASSWORD"], "pip_worker": secrets.token_hex(32)}
+    run(*client, input_text=f"ALTER ROLE pip_worker PASSWORD '{logins['pip_worker']}'", env=admin_env)
+
+    def script(role, text):
+        """Run the text on one connection. Each step prints its rows or the code of its error."""
+        done = run(*client, "-q", "-U", role, input_text="\\set ON_ERROR_STOP off\n" + text,
+                   env={**admin_env, "PGPASSWORD": logins[role]})
+        return done.stdout.split(), done.stderr
+
+    def steps(*statements):
+        return "".join(f"{text};\n\\if :ERROR\n\\echo :SQLSTATE\n\\endif\n" for text in statements)
+
+    def tried(role, bind, *statements, begin="BEGIN"):
+        """Bind in a new transaction, run the statements and roll back."""
+        return script(role, steps(begin, bind, *statements, "ROLLBACK"))[0]
+
+    def bind(name):
+        return f"DO $$ BEGIN PERFORM identity.bind_session({raw(name)}); END $$"
+
+    def bind_job(number, name):
+        return f"DO $$ BEGIN PERFORM identity.bind_job({number}, {raw(name)}); END $$"
+
+    def pick(owner, workspace):
+        return (f"DO $$ BEGIN PERFORM set_config('app.owner_id', {owner}, true), "
+                f"set_config('app.workspace_id', {workspace}, true); END $$")
+
+    caps = "SELECT 'cap', stock_cap_inr FROM identity.owner_setting"
+    refused, denied, aborted = "28000", "42501", "25P02"
+
+    # One reused connection: owner one, no scope, owner two, rolled back, no scope.
+    reused, errors = script("pip_api", steps(
+        caps, "BEGIN", bind("one"), caps, "COMMIT", caps, "BEGIN", caps, "COMMIT",
+        "BEGIN", bind("two"), caps, "ROLLBACK", caps,
+        # The selectors stay empty strings here, which must not become an error.
+        "SELECT 'empty', current_setting('app.owner_id', true) = ''", "BEGIN", bind("one"), caps, "COMMIT",
+    ))
+    assert reused == ["cap|1000.00", "cap|2000.00", "empty|t", "cap|1000.00"], errors
+
+    # The selectors alone give nothing, and a changed one gives nothing.
+    none = "SELECT 1"
+    whose = "SELECT identity.scope_owner(), identity.scope_workspace(), identity.scope_principal(), identity.scope_job()"
+    bare = {number: number.strip("'") for number in (one, two, home, other, own_job, granted_job)}
+    assert tried("pip_api", bind("one"), whose) == [f"{bare[one]}|{bare[home]}|{bare[one]}|"]
+    assert tried("pip_api", pick(one, home), caps) == []
+    assert tried("pip_api", bind("one"), pick(two, other), caps) == []
+    assert tried("pip_api", bind("one"), pick(one, other), caps) == []
+    assert tried("pip_api", bind("one"), pick("''", "''"), caps) == []
+    for value in ("'not-an-id'", "'1'"):
+        codes, errors = script("pip_api", steps("BEGIN", bind("one"), pick(value, home), caps, "ROLLBACK"))
+        assert codes == ["22023"] and value.strip("'") + '"' not in errors, errors
+    # A side workspace has no settings row, and its session cannot see the home one.
+    assert tried("pip_api", bind("side"), caps) == []
+
+    # One transaction takes one scope. A bind that is undone gives nothing and may be repeated.
+    assert tried("pip_api", bind("one"), bind("two"), caps) == ["23505", aborted]
+    assert tried("pip_api", bind("one"), bind("one")) == ["23505"]
+    undone = ("SAVEPOINT a", bind("one"), caps, "ROLLBACK TO a", caps, bind("two"), caps)
+    assert tried("pip_api", none + " WHERE false", *undone) == ["cap|1000.00", "cap|2000.00"]
+    assert tried("pip_api", bind("one"), "SAVEPOINT a", caps, "RELEASE a", caps) == ["cap|1000.00"] * 2
+    assert tried("pip_api", bind("one"), begin="BEGIN READ ONLY") == ["25006"]
+    for level in ("REPEATABLE READ", "SERIALIZABLE"):
+        assert tried("pip_api", bind("one"), begin=f"BEGIN ISOLATION LEVEL {level}") == [refused]
+
+    # A wrong proof, a stored hash used as a proof and an identifier are all refused alike.
+    for proof in (raw("nobody"), f"sha256({raw('one')})", "''::bytea", "NULL", f"uuid_send({session_one})"):
+        text = f"DO $$ BEGIN PERFORM identity.bind_session({proof}); END $$"
+        codes, errors = script("pip_api", steps("BEGIN", text, "ROLLBACK"))
+        assert codes == [refused] and "The scope was refused" in errors, errors
+    for number, name in ((own_job, "granted-job"), (granted_job, "own-job"), (other_job, "own-job"),
+                         (waiting_job, "own-job"), (uid(99), "own-job"), ("NULL", "own-job")):
+        assert tried("pip_worker", bind_job(number, name)) == [refused], (number, name)
+
+    # A worker reads the limits of the bound owner and changes nothing.
+    assert tried("pip_worker", bind_job(own_job, "own-job"), caps, whose) == [
+        "cap|1000.00", f"{bare[one]}|{bare[home]}|{bare[one]}|{bare[own_job]}"]
+    assert tried("pip_worker", bind_job(granted_job, "granted-job"), caps, whose) == [
+        "cap|1000.00", f"{bare[one]}|{bare[home]}||{bare[granted_job]}"]
+    assert tried("pip_worker", bind_job(other_job, "other-job"), caps) == ["cap|2000.00"]
+    for number in bad_grants:
+        assert tried("pip_worker", bind_job(uid(number + 100), f"bad-{number}")) == [refused], bad_grants[number]
+
+    # Neither login can do more than its list of rights.
+    def add_audit(**values):
+        return insert("runtime.audit_event", **{
+            "id": "gen_random_uuid()", "correlation_id": uid(91), "use_case": "'settings.read'", "outcome": "'allowed'",
+            **values,
+        })
+
+    forbidden = (
+        "SELECT * FROM identity.session", "SELECT * FROM identity.account", "SELECT * FROM identity.transaction_scope",
+        "SELECT * FROM policy.control", "SELECT * FROM runtime.schedule", "SELECT * FROM runtime.audit_event",
+        "SELECT input FROM runtime.job", "SELECT lease_proof_hash FROM runtime.job",
+        "UPDATE identity.owner_setting SET stock_cap_inr = 1", "DELETE FROM identity.owner_setting",
+        "UPDATE runtime.job SET state = 'done'", "UPDATE runtime.audit_event SET outcome = 'failed'",
+        "DELETE FROM runtime.audit_event", "TRUNCATE runtime.audit_event",
+        "SET ROLE pip_scope_binder", "SET ROLE pip_schema_owner", "CREATE TABLE identity.extra ()",
+        add_audit() + " RETURNING id", add_audit(owner_id=two), add_audit(actor_kind="'operator'"),
+        add_audit(actor_ref=two), add_audit(occurred_at="now()"),
+        job(uid(98), principal_id=one),
+    )
+    for role, binder, foreign in (
+        ("pip_api", bind("one"), bind_job(own_job, "own-job")),
+        ("pip_worker", bind_job(own_job, "own-job"), bind("one")),
+    ):
+        attempts = (*forbidden, foreign)
+        codes, _ = script(role, "".join(
+            f"\\echo try\n{steps('BEGIN', binder, statement, 'ROLLBACK')}" for statement in attempts
+        ))
+        results = " ".join(codes).split("try")[1:]
+        assert [(text, code.strip()) for text, code in zip(attempts, results, strict=True)] == [
+            (text, denied) for text in attempts], role
+    assert tried("pip_worker", bind_job(own_job, "own-job"), "SELECT id FROM runtime.job") == [denied]
+    seen = "SELECT count(*), bool_and(kind = 'test_run') FROM runtime.job"
+    assert tried("pip_api", bind("one"), seen) == [f"{3 + len(bad_grants)}|t"]
+    assert tried("pip_api", bind("two"), seen) == ["1|t"]
+    assert tried("pip_api", none + " WHERE false", seen) == ["0|"]
+
+    # The binder can lock a row it checks and cannot change it, and it holds no other role.
+    binder_only = f"UPDATE identity.session SET id = id WHERE id = {session_one}"
+    changed = sql(f"BEGIN; SET LOCAL ROLE pip_scope_binder; {binder_only}", check=False)
+    assert changed.returncode != 0 and "row-level security" in changed.stderr, changed.stderr
+
+    # The database names the actor and the time. Without a scope nothing is written.
+    assert tried("pip_api", none + " WHERE false", add_audit()) == [denied]
+    assert tried("pip_api", bind("one"), pick(two, other), add_audit()) == [denied]
+    for role, text in (("pip_api", bind("two")), ("pip_worker", bind_job(own_job, "own-job")),
+                       ("pip_worker", bind_job(granted_job, "granted-job"))):
+        assert script(role, steps("BEGIN", text, add_audit(), "COMMIT"))[0] == []
+    written = sql("""
+        SELECT owner_id, actor_kind, actor_ref FROM runtime.audit_event
+        WHERE occurred_at BETWEEN now() - interval '1 minute' AND clock_timestamp() ORDER BY occurred_at
+    """).stdout.splitlines()
+    assert written == [f"{bare[two]}|account|{bare[two]}", f"{bare[one]}|service|{bare[own_job]}",
+                       f"{bare[one]}|service|{bare[granted_job]}"]
+
+    # Each change ends the authority. The fixture makes it, tries the bind and puts the rows back.
+    def set_row(table, values, number=None):
+        return f"UPDATE {table} SET {values}" + (f" WHERE id = {number}" if number else "")
+
+    def after(change, role, *binders):
+        """Commit a change with the triggers off, try each bind as the login, then restore the row."""
+        table = change.split()[1]
+        sql(f"CREATE TABLE public.kept AS SELECT * FROM {table}")
+        try:
+            sql(f"SET session_replication_role = replica; {change}")
+            return script(role, "".join(steps("BEGIN", binder, "ROLLBACK") for binder in binders))[0]
+        finally:
+            names = sql(f"SELECT string_agg(attname, ', ') FROM pg_attribute WHERE attrelid = '{table}'::regclass "
+                        "AND attnum > 0 AND NOT attisdropped AND attgenerated = ''").stdout.strip()
+            sql(f"SET session_replication_role = replica; UPDATE {table} AS t SET ({names}) = "
+                f"(SELECT {names} FROM public.kept AS k WHERE k.id = t.id); DROP TABLE public.kept")
+
+    session_table, control, membership = "identity.session", "policy.control", "identity.membership"
+    assert after(set_row(control, "stopped = true"), "pip_api", bind("one")) == []
+    for change in (
+        set_row(session_table, "revoked_at = now()", session_one),
+        set_row(session_table, "seen_at = now() - interval '31 minutes'", session_one),
+        set_row(session_table, "created_at = now() - interval '13 hours', expires_at = now() - interval '1 hour', "
+                               "seen_at = now() - interval '2 hours', password_verified_at = now() - interval '13 hours', "
+                               "code_verified_at = now() - interval '13 hours'", session_one),
+        set_row(membership, "state = 'revoked', revoked_at = now()", member),
+        set_row("identity.account", "state = 'disabled'", one),
+        set_row("identity.account", "credential_generation = 2", one),
+        f"UPDATE {control} SET workspace_id = {uid(97)} WHERE workspace_id = {home}",
+    ):
+        assert after(change, "pip_api", bind("one")) == [refused], change
+    both = bind_job(own_job, "own-job"), bind_job(granted_job, "granted-job")
+    running = " WHERE state = 'running'"
+    for change in (
+        set_row(control, "stopped = true"), set_row(control, "authority_generation = 2"),
+        set_row(control, "privacy_generation = 2"), set_row("runtime.job", "lease_expires_at = now()") + running,
+        set_row("runtime.job", "state = 'done', lease_expires_at = NULL, lease_proof_hash = NULL"),
+        set_row("runtime.job", "lease_token = lease_token + 1, lease_proof_hash = sha256(id::text::bytea)") + running,
+    ):
+        assert after(change, "pip_worker", *both) == [refused] * 2, change
+    for change in (set_row(membership, "state = 'revoked', revoked_at = now()", member),
+                   set_row("identity.account", "state = 'disabled'", one)):
+        # A service job does not depend on a person, so only the first bind is refused.
+        assert after(change, "pip_worker", *both, "SELECT 'end'") == [refused, "end"], change
+
+    # A scope that expires during its transaction gives nothing from the next statement on.
+    sql(lease(waiting_job, "short", seconds=3))
+    text = steps("BEGIN", bind_job(waiting_job, "short"), caps, "DO $$ BEGIN PERFORM pg_sleep(3.1); END $$", caps,
+                 whose, add_audit(), "ROLLBACK", "BEGIN", bind_job(waiting_job, "short"), "ROLLBACK")
+    assert script("pip_worker", text)[0] == ["cap|1000.00", "|||", denied, refused]
+    # The next worker gets a new proof, and the earlier proof stops working.
+    sql(lease(waiting_job, "second"))
+    assert tried("pip_worker", bind_job(waiting_job, "short")) == [refused]
+    assert tried("pip_worker", bind_job(waiting_job, "second"), caps) == ["cap|1000.00"]
+
+    # A revocation waits for the transaction that is using the authority.
+    api_client = [*client, "-U", "pip_api"]
+    api_login = {**admin_env, "PGPASSWORD": logins["pip_api"]}
+    end_session = set_row(session_table, "revoked_at = now()", session_one)
+    with held(api_client, api_login, sql, bind("one")):
+        for change in (end_session, set_row("identity.account", "credential_generation = 2", one),
+                       set_row(control, "authority_generation = 2") + f" WHERE owner_id = {one}"):
+            blocked = sql(f"SET lock_timeout = '300ms'; {change}", check=False)
+            assert blocked.returncode != 0 and "55P03" in blocked.stderr, blocked.stderr
+        # Another request in the same session does not wait.
+        assert tried("pip_api", bind("one"), caps, begin="SET lock_timeout = '300ms'; BEGIN") == ["cap|1000.00"]
+    worker_login = {**admin_env, "PGPASSWORD": logins["pip_worker"]}
+    with held([*client, "-U", "pip_worker"], worker_login, sql, bind_job(granted_job, "granted-job")):
+        for change in (set_row('policy."grant"', "revoked_at = now()", good_grant),
+                       set_row(control, "stopped = true") + f" WHERE owner_id = {one}",
+                       lease(granted_job, "next")):
+            blocked = sql(f"SET lock_timeout = '300ms'; {change}", check=False)
+            assert blocked.returncode != 0 and "55P03" in blocked.stderr, blocked.stderr
+        # A second transaction of the same job waits at the bind, so the two cannot block each other later.
+        waited = tried("pip_worker", bind_job(granted_job, "granted-job"), begin="SET lock_timeout = '300ms'; BEGIN")
+        assert waited == ["55P03"]
+        assert tried("pip_worker", bind_job(own_job, "own-job"), begin="SET lock_timeout = '300ms'; BEGIN") == []
+    # A bind that waits for a revocation is refused once it is committed.
+    with held(client, admin_env, sql, end_session) as holder:
+        with subprocess.Popen([*api_client, "-v", "VERBOSITY=verbose", "-c", bind("one")], cwd=ROOT, env=api_login,
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as waiting:
+            wait_for(sql, "wait_event_type = 'Lock'")
+            holder.stdin.write("COMMIT;\n")
+            holder.stdin.flush()
+            _, refusal = waiting.communicate(timeout=20)
+    assert waiting.returncode != 0 and refused in refusal, refusal
+    assert tried("pip_api", bind("side")) == []
+
+    # Invalid jobs, schedules and scopes are refused by the tables themselves.
+    check, unique, missing = "23514", "23505", "23503"
+
+    def schedule(**values):
+        return scoped("runtime.schedule", **{
+            "kind": "'test_run'", "period_rule": "'daily'", "time_zone": "'Asia/Kolkata'", "grant_id": good_grant,
+            "due_at": "now()", **values,
+        })
+
+    def scope(**values):
+        return scoped("identity.transaction_scope", **{
+            "backend_pid": 1, "transaction_id": "'1'", "principal_id": one, "session_id": session_side,
+            "purpose": "'session'", "authority_generation": 1, "expires_at": hour, **values,
+        })
+
+    new = uid(95)
+    by_owner = {"principal_id": one}
+    released = "lease_expires_at = NULL, lease_proof_hash = NULL"
+    refusals = (
+        (job(new), check),
+        (job(new, principal_id=one, grant_id=good_grant), check),
+        (job(new, principal_id=two), missing),
+        (job(new, owner=two, workspace=other, grant_id=good_grant), missing),
+        (job(new, owner=two, workspace=home, principal_id=two), missing),
+        (schedule(id=uid(81)) + "; " + job(new, principal_id=one, schedule_id=uid(81)), check),
+        (schedule(id=uid(81)) + "; " + job(new, owner=two, workspace=other, principal_id=two, schedule_id=uid(81)), check),
+        (job(new, principal_id=one, occurrence_key=f"'{own_job[-5:-1]}'"), unique),
+        *((job(new, **by_owner, **{name: value}), check) for name, value in (
+            ("state", "'running'"), ("state", "'done'"), ("state", "'lost'"), ("attempts", 1), ("lease_token", 1),
+            ("lease_expires_at", hour), ("lease_proof_hash", raw("x")), ("result", "'{}'"), ("input", "'[]'"),
+            ("input", "jsonb_build_object('a', repeat('x', 65536))"), ("kind", "'Test run'"), ("occurrence_key", "' '"),
+            ("due_at", "'infinity'"), ("authority_generation", 0), ("privacy_generation", 0), ("input_revision", 0),
+            ("refresh_generation", 0),
+        )),
+        *((set_row("runtime.job", values, own_job), check) for values in (
+            "input = '{\"a\": 1}'", "kind = 'other_run'", f"principal_id = NULL, grant_id = {good_grant}",
+            "authority_generation = 2", "input_revision = 2", "lease_token = 0", "attempts = 0",
+            "lease_token = lease_token + 1", f"lease_proof_hash = {raw('x')}", "lease_expires_at = 'infinity'",
+            "lease_expires_at = NULL", "state = 'queued'", "lease_proof_hash = '\\x00'",
+        )),
+        (lease(own_job, "x", lease_token="lease_token"), check),
+        *((set_row("runtime.job", f"state = '{ended}', {released}", own_job) + "; "
+           + set_row("runtime.job", values, own_job), check)
+          for ended in ("done", "failed", "superseded", "cancelled")
+          for values in ("state = 'queued'", "priority = 1", "result = '{\"a\": 1}'")),
+        (set_row("runtime.job", f"state = 'queued', {released}", own_job), check),
+        *((job(new, **by_owner) + "; " + set_row("runtime.job", f"state = '{state}'", new), check)
+          for state in ("done", "failed", "superseded", "retry_wait")),
+        *((set_row("runtime.job", f"state = 'retry_wait', {released}", own_job) + "; "
+           + set_row("runtime.job", f"state = '{state}'", own_job), check)
+          for state in ("queued", "done", "failed", "superseded")),
+        (schedule(grant_id=uid(99)), missing),
+        (schedule(owner=two, workspace=other), missing),
+        (schedule() + "; " + schedule(), unique),
+        (schedule(due_at="'infinity'"), check),
+        (schedule(time_zone="' '"), check),
+        (scope(session_id="NULL"), check),
+        (scope(job_id=own_job, lease_token=1), check),
+        (scope(principal_id="NULL"), check),
+        (scope(principal_id=two), missing),
+        # Both people exist and both rows are in scope, but the session belongs to the other one.
+        (scope(session_id=session_two), missing),
+        (scope(session_id="NULL", job_id=own_job), check),
+        (scope(session_id="NULL", job_id=other_job, lease_token=1), missing),
+        (scope(lease_token=1), check),
+        (scope(expires_at="'infinity'"), check),
+        (scope() + "; " + scope(), unique),
+        *((add_audit(owner_id=one, workspace_id=home, **{"actor_kind": "'operator'", **values}), check) for values in (
+            {"actor_kind": "'account'"}, {"actor_kind": "'robot'"}, {"outcome": "'maybe'"}, {"use_case": "'A b'"},
+            {"reason_code": "'A b'"}, {"occurred_at": "'infinity'"},
+        )),
+        (add_audit(owner_id=one, workspace_id=other, actor_kind="'operator'"), missing),
+    )
+    assert_refused(client, admin_env, refusals)
+    # Valid rows pass, so the refusals above come from the changed value.
+    renew = set_row("runtime.job", "lease_expires_at = clock_timestamp() + interval '60 seconds'", own_job)
+    sql(";".join((
+        "BEGIN", job(new, principal_id=one), schedule(), scope(), renew, lease(own_job, "third"),
+        set_row("runtime.job", f"state = 'retry_wait', {released}", own_job), lease(own_job, "fourth"),
+        set_row("runtime.job", f"state = 'done', result = '{{}}', {released}", own_job),
+        job(uid(96), principal_id=one), set_row("runtime.job", "state = 'cancelled'", uid(96)),
+        add_audit(owner_id=one, workspace_id=home, actor_kind="'operator'"), "ROLLBACK",
+    )))
