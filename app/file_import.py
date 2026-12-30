@@ -23,6 +23,7 @@ REASONS = {
     "conflict": "Another line or an earlier import disagrees with this row, or has a newer revision.",
 }
 
+# These statements are joined only from the fixed text in this file. Every value is a bound parameter.
 # The current row of each line. A record and the price it describes belong together: one record ID for each
 # listing, basis and session. Neither part of the subject can hold the bar between them.
 LATEST = """
@@ -64,7 +65,7 @@ PREVIEW = LATEST + NEWEST + """, preview AS (
         LEFT JOIN newest AS price ON price.kept_subject = subject AND price.kept_effective = effective
         WINDOW same_item AS (PARTITION BY state, item), same_price AS (PARTITION BY state, subject, effective),
                same_revision AS (PARTITION BY state, item, item_revision)
-    )"""
+    )"""  # nosec B608
 
 Row = Annotated[int, Field(ge=1, le=2_000_000_000)]
 Values = create_model("Values", __base__=Body, **{name: (str, Field(max_length=200)) for name in HEADER})
@@ -113,7 +114,7 @@ def _source(connection, source_id: UUID, lock: str = "") -> dict:
     source = _row(connection, """
         SELECT workspace_id, rights_revision, rights_state = 'confirmed' AND purpose = %(purpose)s
             AND COALESCE(review_due_at > clock_timestamp(), true) AS allowed
-        FROM ingest.source WHERE id = %(id)s """ + lock, {"id": source_id, "purpose": PURPOSE})
+        FROM ingest.source WHERE id = %(id)s """ + lock, {"id": source_id, "purpose": PURPOSE})  # nosec B608
     if not source["allowed"]:
         raise Refused(403, "source_not_allowed", "This source may not be used for prices now.")
     return source
@@ -152,7 +153,8 @@ def _audit(connection, request: Request, use_case: str, batch_id: UUID) -> None:
 
 
 def _counts(connection, batch: dict) -> dict:
-    rows = connection.exec_driver_sql(PREVIEW + "SELECT status, count(*) FROM preview GROUP BY status", batch)
+    counted = PREVIEW + "SELECT status, count(*) FROM preview GROUP BY status"  # nosec B608
+    rows = connection.exec_driver_sql(counted, batch)
     return dict.fromkeys(("ready", "duplicate", "conflict", "refused", "left_out", "committed"), 0) | dict(rows.all())
 
 
@@ -226,7 +228,7 @@ def read_import(
             SELECT row_no, status, reason, proposed FROM preview
             WHERE row_no > %(line)s AND (%(state)s::text IS NULL OR status = %(state)s)
             ORDER BY row_no LIMIT %(limit)s
-        """, {**batch, "line": line, "state": state, "limit": PAGE_ROWS + 1}).all()
+        """, {**batch, "line": line, "state": state, "limit": PAGE_ROWS + 1}).all()  # nosec B608
         summary = _summary(connection, batch)
     rows = [{"row": row.row_no, "state": row.status, "reason": row.reason or REASONS.get(row.status),
              "values": row.proposed or None} for row in found[:PAGE_ROWS]]
@@ -292,7 +294,7 @@ def _keep(connection, batch: dict) -> None:
                    FILTER (WHERE status = 'ready'), ''), 'UTF8')) AS digest,
                COALESCE(array_agg(id) FILTER (WHERE status = 'ready'), '{}') AS ready
         FROM preview
-    """, batch).mappings().one()
+    """, batch).mappings().one()  # nosec B608
     if found["open"]:
         raise Refused(409, "rows_open", "Correct or leave out every refused and conflicting line first.")
     batch = {**batch, **found}
@@ -317,5 +319,5 @@ def _keep(connection, batch: dict) -> None:
                COALESCE(lag(n.new_id) OVER (PARTITION BY n.item ORDER BY n.item_revision), newest_id),
                n.item_revision
         FROM numbered AS n LEFT JOIN newest ON newest.source_item = n.item, ingest.batch AS b WHERE b.id = %(id)s
-    """, batch)
+    """, batch)  # nosec B608
     connection.exec_driver_sql("UPDATE ingest.batch SET state = 'confirmed' WHERE id = %(id)s", batch)

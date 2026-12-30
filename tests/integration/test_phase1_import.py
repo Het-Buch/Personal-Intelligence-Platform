@@ -320,6 +320,11 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
             (f"UPDATE evidence.observation SET payload = '{{}}' WHERE id = '{observed}'", "23514"),
             (f"UPDATE ingest.preview_row SET receipt_id = '{receipt}' WHERE batch_id = '{batch}' "
              "AND state = 'proposed'", "23503"),
+            # Another version of a line that is already used cannot be used too.
+            ("INSERT INTO ingest.preview_row (owner_id, workspace_id, batch_id, row_no, revision, proposed, state) "
+             "SELECT owner_id, workspace_id, batch_id, row_no, 9, proposed, state FROM ingest.preview_row "
+             f"WHERE id = '{row}'; UPDATE ingest.preview_row SET receipt_id = (SELECT receipt_id "
+             f"FROM ingest.preview_row WHERE id = '{row}') WHERE revision = 9", "23505"),
             (insert("ingest.receipt", **scope, batch_id=f"'{final}'", selection_hash=digest, committed_count=0,
                     preview_revision=f"(SELECT preview_revision FROM ingest.receipt WHERE id = '{receipt}')"), "23505"),
             (insert("ingest.receipt", owner_id=GUEST, workspace_id=GUEST_HOME, batch_id=f"'{final}'",
