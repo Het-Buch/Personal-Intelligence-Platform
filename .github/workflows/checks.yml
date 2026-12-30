@@ -7,6 +7,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  packages:
+    name: Packages on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The app itself runs on Windows only for now. These tests need no database and no Windows secret storage.
+      - name: Install the package list and use it
+        run: |
+          python=$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.14.*/*/bin/python3.14 | tail -n 1)
+          "$python" -m venv venv
+          venv/bin/python -m pip install -r requirements.txt
+          venv/bin/python -m pip check
+          venv/bin/python -m pytest -p no:cacheprovider tests/test_phase1_price_file.py tests/test_phase1_database.py
+
   checks:
     runs-on: windows-2025
     timeout-minutes: 45
@@ -42,6 +64,6 @@ jobs:
       - name: Check secrets, advisories and source
         if: ${{ !cancelled() }}
         run: |
-          venv\Scripts\python.exe -I -m pip --isolated --disable-pip-version-check install --no-deps --only-binary=:all: --require-hashes --uploaded-prior-to P7D --index-url https://pypi.org/simple -r tools/security-tools.lock
+          venv\Scripts\python.exe -I -m pip --isolated --disable-pip-version-check install --no-deps --only-binary=:all: --require-hashes --uploaded-prior-to P7D --index-url https://pypi.org/simple -r tools/requirements.txt
           if ($LASTEXITCODE -ne 0) { throw 'The security tools could not be installed.' }
           .\tools\check-source.ps1

@@ -100,7 +100,7 @@ runpy.run_module("pip", run_name="__main__")
 '@ | & $venvPython -I - $wheel $scratch $bootstrapPin
         if ($LASTEXITCODE -ne 0) { throw 'Pinned pip bootstrap failed.' }
     }
-    & $venvPython -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: --require-hashes --uploaded-prior-to P7D --index-url https://pypi.org/simple -r (Join-Path $root 'requirements-win-x64.lock')
+    & $venvPython -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: --require-hashes --uploaded-prior-to P7D --index-url https://pypi.org/simple -r (Join-Path $root 'requirements.txt')
     if ($LASTEXITCODE -ne 0) { throw 'Phase 1 lock installation failed.' }
     & $venvPython -I -m pip --isolated --disable-pip-version-check check
     if ($LASTEXITCODE -ne 0) { throw 'The virtual environment has inconsistent dependencies.' }

@@ -1,4 +1,4 @@
-# Look for secrets in the whole history, known advisories in both locks, and risky Python. Run it before each push.
+# Look for secrets in the whole history, known advisories in both package lists, and risky Python. Run it before each push.
 param([string]$Python = (Join-Path (Split-Path -Parent $PSScriptRoot) 'venv\Scripts\python.exe'))
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false  # Each exit code is checked below.
@@ -21,9 +21,9 @@ Assert-Exit 0 'gitleaks accepts ordinary text'
 & $gitleaks git --no-banner --redact $root
 Assert-Exit 0 'no secret in the history'
 
-foreach ($lock in 'requirements-win-x64.lock', 'tools\security-tools.lock') {
-    & $Python -I -m pip_audit --strict --disable-pip --require-hashes -r (Join-Path $root $lock)
-    Assert-Exit 0 "no known advisory in $lock"
+foreach ($list in 'requirements.txt', 'tools\requirements.txt') {
+    & $Python -I -m pip_audit --strict --disable-pip --require-hashes -r (Join-Path $root $list)
+    Assert-Exit 0 "no known advisory in $list"
 }
 
 & $Python -I -m bandit -q -r (Join-Path $root 'app') (Join-Path $root 'tools')
