@@ -21,12 +21,23 @@ jobs:
           persist-credentials: false
 
       # The app itself runs on Windows only for now. These tests need no database and no Windows secret storage.
+      # The install follows the bootstrap: the pinned pip first, then nothing younger than seven days.
       - name: Install the package list and use it
         run: |
           python=$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.14.*/*/bin/python3.14 | tail -n 1)
-          "$python" -m venv venv
-          venv/bin/python -m pip install -r requirements.txt
-          venv/bin/python -m pip check
+          "$python" -I - > "$RUNNER_TEMP/pip.txt" <<'END'
+          from datetime import UTC, datetime
+          import json
+
+          pin = json.load(open("tools/phase1-runtime.json"))["pip"]
+          if datetime.now(UTC) < datetime.fromisoformat(pin["eligible_from"]):
+              raise SystemExit("The pinned pip wheel has not cleared the release cooldown.")
+          print(f"pip=={pin['version']} --hash=sha256:{pin['sha256']}")
+          END
+          "$python" -I -m venv --without-pip venv
+          "$python" -I -m pip --isolated --disable-pip-version-check --python venv install --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r "$RUNNER_TEMP/pip.txt"
+          venv/bin/python -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: --require-hashes --uploaded-prior-to P7D --index-url https://pypi.org/simple -r requirements.txt
+          venv/bin/python -I -m pip --isolated --disable-pip-version-check check
           venv/bin/python -m pytest -p no:cacheprovider tests/test_phase1_price_file.py tests/test_phase1_database.py
 
   checks:
