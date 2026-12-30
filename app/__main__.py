@@ -80,8 +80,9 @@ def _failure(request: Request, error: Exception) -> Refused:
     place = error.__traceback__
     while place.tb_next:
         place = place.tb_next
-    state = getattr(getattr(error, "orig", None), "sqlstate", None)
-    log.error("Request %s failed: %s %s at %s:%s", request.state.request_id, type(error).__name__, state,
+    cause = getattr(error, "orig", None) or error  # The driver's own error tells a timeout from a refusal.
+    state = getattr(cause, "sqlstate", None)
+    log.error("Request %s failed: %s %s at %s:%s", request.state.request_id, type(cause).__name__, state,
               place.tb_frame.f_code.co_filename, place.tb_lineno)
     if isinstance(error, (DBAPIError, DatabasePolicyError)):
         return Refused(503, "unavailable", "The app cannot reach its records now.", retryable=True)

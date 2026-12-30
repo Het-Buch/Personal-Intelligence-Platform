@@ -23,8 +23,10 @@ class FileRefused(ValueError):
 
 def _shape(pattern: str) -> BeforeValidator:
     """Check the exact text first, because the typed parsers accept looser forms."""
+    whole = re.compile(pattern).fullmatch
+
     def check(text: str) -> str:
-        if not re.fullmatch(pattern, text):
+        if not whole(text):
             raise ValueError("unexpected form")
         return text
     return BeforeValidator(check)

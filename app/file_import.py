@@ -85,11 +85,13 @@ class Confirmation(Body):
 
 
 @contextmanager
-def import_scope(request: Request):
+def import_scope(request: Request, counted: bool = True):
     """Open the owner's scope for work on many rows."""
-    with owner_scope(request) as connection:
+    with owner_scope(request, counted) as connection:
         # PostgreSQL expects few rows here and would compare every line with every kept price. Match them by hash.
         connection.exec_driver_sql("SET LOCAL enable_nestloop = off")
+        # The largest file is sorted several times. With the usual 4 MB each sort goes through the disk.
+        connection.exec_driver_sql("SET LOCAL work_mem = '64MB'")
         yield connection
 
 
@@ -99,6 +101,10 @@ def _missing() -> Refused:
 
 def _changed(status: int = 409) -> Refused:
     return Refused(status, "preview_changed", "This preview has changed. Load it again.", retryable=True)
+
+
+def _rights_changed() -> Refused:
+    return Refused(403, "source_not_allowed", "The rights of this source changed. Import the file again.")
 
 
 def _row(connection, statement: str, values: dict) -> dict:
@@ -127,7 +133,7 @@ def _batch(connection, import_id: UUID, lock: bool = False) -> dict:
     if lock:
         source = _source(connection, batch["source_id"], "FOR NO KEY UPDATE")
         if source["rights_revision"] != batch["rights_revision"]:
-            raise Refused(403, "source_not_allowed", "The rights of this source changed. Import the file again.")
+            raise _rights_changed()
         batch = _row(connection, read + " FOR UPDATE", {"id": import_id})
     return batch
 
@@ -152,27 +158,37 @@ def _audit(connection, request: Request, use_case: str, batch_id: UUID) -> None:
     """, (uuid4(), request.state.request_id, use_case, batch_id))
 
 
-def _counts(connection, batch: dict) -> dict:
-    counted = PREVIEW + "SELECT status, count(*) FROM preview GROUP BY status"  # nosec B608
-    rows = connection.exec_driver_sql(counted, batch)
-    return dict.fromkeys(("ready", "duplicate", "conflict", "refused", "left_out", "committed"), 0) | dict(rows.all())
-
-
-def _receipt(connection, batch: dict) -> dict | None:
-    row = connection.exec_driver_sql("""
-        SELECT id, preview_revision, committed_count, confirmed_at FROM ingest.receipt WHERE batch_id = %(id)s
-    """, batch).one_or_none()
-    return row and {"id": str(row.id), "preview_revision": row.preview_revision,
-                    "committed_count": row.committed_count, "confirmed_at": row.confirmed_at.isoformat()}
-
-
-def _summary(connection, batch: dict) -> dict:
-    return {"import_id": str(batch["id"]), "state": batch["state"], "preview_revision": batch["preview_revision"],
-            "counts": _counts(connection, batch), "receipt": _receipt(connection, batch)}
+def _summary(connection, batch: dict, state: str | None = None, line: int = 0, limit: int = 0) -> dict:
+    """Return the import with one page of rows. One statement reads it all, so no part can be from a later change."""
+    found = connection.exec_driver_sql(PREVIEW + """
+        SELECT b.state, b.preview_revision,
+            (SELECT jsonb_object_agg(status, amount)
+             FROM (SELECT status, count(*) AS amount FROM preview GROUP BY status) AS one) AS counts,
+            (SELECT jsonb_agg(page ORDER BY row_no) FROM (
+                SELECT row_no, status, reason, proposed FROM preview
+                WHERE row_no > %(line)s AND (%(status)s::text IS NULL OR status = %(status)s)
+                ORDER BY row_no LIMIT %(limit)s) AS page) AS rows,
+            (SELECT jsonb_build_object('id', id, 'preview_revision', preview_revision,
+                                       'committed_count', committed_count, 'confirmed_at', confirmed_at)
+             FROM ingest.receipt WHERE batch_id = b.id) AS receipt
+        FROM ingest.batch AS b WHERE b.id = %(id)s
+    """, {**batch, "status": state, "line": line, "limit": limit}).mappings().one()  # nosec B608
+    counts = dict.fromkeys(("ready", "duplicate", "conflict", "refused", "left_out", "committed"), 0)
+    return {"import_id": str(batch["id"]), **found, "counts": counts | found["counts"], "rows": found["rows"] or []}
 
 
 def _answer(request: Request, summary: dict, status: int = 200):
     return result_answer(request, summary, status_code=status, headers={"ETag": f'"{summary["preview_revision"]}"'})
+
+
+def _finish(connection, request: Request, use_case: str, batch: dict) -> dict:
+    """Record the change and answer with it. Rights that ended during the work undo all of it."""
+    _audit(connection, request, use_case, batch["id"])
+    summary = _summary(connection, batch)
+    del summary["rows"]
+    if _source(connection, batch["source_id"], "FOR SHARE")["rights_revision"] != batch["rights_revision"]:
+        raise _rights_changed()
+    return summary
 
 
 def may_import(request: Request, source: UUID, schema: Literal["eod-v1"]) -> UUID:
@@ -199,7 +215,7 @@ def create_import(request: Request, source: UUID = Depends(may_import), data: by
     rows += [(line, "refused", reason, {}) for line, reason in refused.items()]
     if not rows:
         raise Refused(422, "file_refused", "The file has no rows.")
-    with import_scope(request) as connection:
+    with import_scope(request, counted=False) as connection:  # may_import has counted this request.
         batch = _row(connection, """
             INSERT INTO ingest.batch (source_id, rights_revision, input_hash, domain, schema_version, parser_version)
             VALUES (%(source)s, %(rights)s, %(hash)s, %(domain)s, 'eod-v1', %(parser)s)
@@ -207,8 +223,7 @@ def create_import(request: Request, source: UUID = Depends(may_import), data: by
         """, {"source": source, "rights": _source(connection, source)["rights_revision"],
               "hash": sha256(data).digest(), "domain": DOMAIN, "parser": PARSER})
         _add_rows(connection, batch["id"], rows)
-        _audit(connection, request, "ingest.preview", batch["id"])
-        summary = _summary(connection, batch)
+        summary = _finish(connection, request, "ingest.preview", batch)
     return _answer(request, summary, 201)
 
 
@@ -221,19 +236,15 @@ def read_import(
     """Return the counts and one page of rows. A page of an earlier revision is refused."""
     with import_scope(request) as connection:
         batch = _batch(connection, import_id)
-        revision, line = map(int, after.split("-")) if after else (batch["preview_revision"], 0)
-        if revision != batch["preview_revision"]:
-            raise _changed()
-        found = connection.exec_driver_sql(PREVIEW + """
-            SELECT row_no, status, reason, proposed FROM preview
-            WHERE row_no > %(line)s AND (%(state)s::text IS NULL OR status = %(state)s)
-            ORDER BY row_no LIMIT %(limit)s
-        """, {**batch, "line": line, "state": state, "limit": PAGE_ROWS + 1}).all()  # nosec B608
-        summary = _summary(connection, batch)
-    rows = [{"row": row.row_no, "state": row.status, "reason": row.reason or REASONS.get(row.status),
-             "values": row.proposed or None} for row in found[:PAGE_ROWS]]
-    more = f"{revision}-{rows[-1]['row']}" if len(found) > PAGE_ROWS else None
-    return _answer(request, {**summary, "rows": rows, "next": more})
+        revision, line = map(int, after.split("-")) if after else (None, 0)
+        summary = _summary(connection, batch, state, line, PAGE_ROWS + 1)
+    if revision not in (None, summary["preview_revision"]):
+        raise _changed()
+    found = summary["rows"]
+    summary["rows"] = [{"row": row["row_no"], "state": row["status"], "values": row["proposed"] or None,
+                        "reason": row["reason"] or REASONS.get(row["status"])} for row in found[:PAGE_ROWS]]
+    more = f"{summary['preview_revision']}-{found[PAGE_ROWS - 1]['row_no']}" if len(found) > PAGE_ROWS else None
+    return _answer(request, {**summary, "next": more})
 
 
 @router.patch("/{import_id}/preview", dependencies=[page_token])
@@ -265,8 +276,7 @@ def correct_import(body: Correction, request: Request, import_id: UUID,
             UPDATE ingest.batch SET preview_revision = %(preview_revision)s WHERE id = %(id)s
         """, batch)
         _add_rows(connection, import_id, rows)
-        _audit(connection, request, "ingest.correct", import_id)
-        summary = _summary(connection, batch)
+        summary = _finish(connection, request, "ingest.correct", batch)
     return _answer(request, summary)
 
 
@@ -279,9 +289,10 @@ def confirm_import(body: Confirmation, request: Request, import_id: UUID):
             raise _changed()
         if batch["state"] == "preview":
             _keep(connection, batch)
-            batch["state"] = "confirmed"
-            _audit(connection, request, "ingest.confirm", import_id)
-        summary = _summary(connection, batch)
+            summary = _finish(connection, request, "ingest.confirm", batch)
+        else:
+            summary = _summary(connection, batch)
+            del summary["rows"]
     return _answer(request, summary, 201)
 
 

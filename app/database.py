@@ -120,7 +120,7 @@ def create_database_engine(role: str = API_ROLE):
             dbname=SYNTHETIC_DATABASE,
             user=role,
             password=password,
-            connect_timeout=5,
+            connect_timeout=20,  # On a busy laptop Windows can need more than 5 seconds to start a server process.
             sslmode="disable",
             gssencmode="disable",
             options="-c row_security=on",

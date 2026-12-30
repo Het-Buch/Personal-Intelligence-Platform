@@ -270,7 +270,49 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
                 event.remove(engine, "before_cursor_execute", end_session)
                 limit_session("1 hour")
             assert kept() == before and show(owner, pending).result["state"] == "preview"
+
+            # Rights that end while an import is written undo all of it, in every step that writes.
+            def stored():
+                return value("SELECT (SELECT count(*) FROM ingest.batch), (SELECT count(*) FROM ingest.preview_row), "
+                             "(SELECT count(*) FROM ingest.receipt), (SELECT count(*) FROM evidence.observation), "
+                             "(SELECT count(*) FROM runtime.audit_event)")
+
+            before, slow = stored(), "INSERT INTO runtime.audit_event"
+            event.listen(engine, "before_cursor_execute", end_session)
+            try:
+                for step in (lambda: upload(owner, price_file(record(33))), lambda: correct(owner, pending, (2, None)),
+                             lambda: confirm(owner, pending)):
+                    sql(f"UPDATE ingest.source SET review_due_at = clock_timestamp() + interval '2 seconds' "
+                        f"WHERE id = {SOURCE}")
+                    refused(step(), 403, "source_not_allowed")
+            finally:
+                event.remove(engine, "before_cursor_execute", end_session)
+                sql(f"UPDATE ingest.source SET review_due_at = NULL WHERE id = {SOURCE}")
+            assert stored() == before
             assert confirm(owner, pending).status == 201
+
+            # A correction that lands between two reads of one answer never mixes two revisions.
+            moving, once = opened(owner, record(34), record(35)), [True]
+
+            def correct_between(connection, cursor, statement, *_):
+                if "FROM ingest.batch" in statement and once:
+                    once.pop()
+                    assert pool.submit(correct, visitor(OWNER), moving, (2, None)).result(20).status == 200
+
+            event.listen(engine, "after_cursor_execute", correct_between)
+            try:
+                seen = show(owner, moving).result
+            finally:
+                event.remove(engine, "after_cursor_execute", correct_between)
+            assert seen["preview_revision"] == 2 and counts(seen) == {"ready": 1, "left_out": 1}
+            assert [row["state"] for row in seen["rows"]] == ["left_out", "ready"]
+
+            # One upload counts once for the session and once for the imports of its workspace.
+            monkeypatch.setattr(sign_in, "_requests", type(sign_in._requests)())
+            monkeypatch.setattr(sign_in, "time", type("Clock", (), {"monotonic": staticmethod(lambda: 300.0)}))
+            opened(owner, record(36))
+            assert sorted(sign_in._requests.values()) == [1, 1]
+            monkeypatch.setattr(sign_in, "time", time)
 
             # Pages follow one revision, and the largest and the worst file both finish in reasonable time.
             many = opened(owner, *(record(number) for number in range(1000, 1150)))

@@ -112,12 +112,16 @@ def _bind(connection, proof: bytes) -> None:
 
 
 @contextmanager
-def owner_scope(request: Request):
-    """Open one transaction that can only reach the records of the signed-in person."""
+def owner_scope(request: Request, counted: bool = True):
+    """Open one transaction that can only reach the records of the signed-in person.
+
+    A second scope of the same request is not counted again.
+    """
     proof = (_cookie(request, SESSION) or "").encode()
     if not proof:
         raise _sign_in_needed()
-    count_use(proof, REQUESTS_A_MINUTE)
+    if counted:
+        count_use(proof, REQUESTS_A_MINUTE)
     call(request.app.state.sign_in_engine, "touch_session", proof)
     engine = request.app.state.database_engine
     try:
