@@ -296,6 +296,7 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
             assert verify(stranger, code(owner), challenge=browser.challenge).status == 401
             assert verify(browser, code(owner), challenge="y" * 43).status == 401
             assert verify(browser, code(guest)).status == 401
+            assert count("identity.challenge", "tries = 1") == 1  # Only a try from its own page counts on it.
             force("UPDATE identity.challenge SET created_at = now() - interval '6 minutes', "
                   "expires_at = now() - interval '1 minute'")
             assert verify(browser, code(owner)).status == 401 and live() == 0

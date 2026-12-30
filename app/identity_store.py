@@ -15,7 +15,9 @@ def call_row(engine, routine: str, *values):
     """Run one routine in its own committed transaction. Return its row, or None without one."""
     with engine.begin() as connection:
         marks = ", ".join(["%s"] * len(values))
-        return connection.exec_driver_sql(f"SELECT * FROM identity.{routine}({marks})", values).one_or_none()
+        # Each caller names a fixed routine. The values are bound.
+        statement = f"SELECT * FROM identity.{routine}({marks})"  # nosec B608
+        return connection.exec_driver_sql(statement, values).one_or_none()
 
 
 def call(engine, routine: str, *values):

@@ -22,7 +22,7 @@ from app.identity_store import call, call_row, clock_is_sound, reserve
 log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/v1")
 SESSION, PRE_SESSION = "__Host-pip_session", "__Host-pip_pre_session"
-TOKEN_HEADER = "X-CSRF-Token"
+TOKEN_HEADER = "X-CSRF-Token"  # nosec B105
 REQUESTS_A_MINUTE = 60
 # A restart makes a new key. The page then asks GET /v1/session for a new token.
 _token_key = secrets.token_bytes(32)

@@ -708,13 +708,14 @@ def test_identity_owner_scope(cluster):
     """).stdout.splitlines()
     locked, add = "binder_lock binder_read", "identity_add"
     assert sorted(tables) == sorted(f"{name}|pip_schema_owner|t|{policies}" for name, policies in {
-        "identity.account": f"{locked} {add} identity_lock identity_read", "identity.auth_failure": "identity_all",
+        "identity.account": f"{locked} {add} identity_change identity_read", "identity.auth_failure": "identity_all",
         "identity.challenge": "identity_all", "identity.factor": f"{add} identity_change identity_read",
         "identity.membership": f"{locked} {add} identity_lock identity_read",
         "identity.owner_setting": f"{add} scope_read", "identity.session": f"{locked} identity_all",
         "identity.setup_approval": "identity_all",
         "identity.transaction_scope": "binder_add binder_read", "identity.workspace": f"binder_read {add}",
-        "policy.control": f"{locked} {add}", 'policy."grant"': locked, "runtime.audit_event": f"{add} scope_add",
+        "policy.control": f"{locked} {add} identity_change identity_read", 'policy."grant"': locked,
+        "runtime.audit_event": f"{add} scope_add",
         "runtime.job": f"{locked} scope_read", "runtime.schedule": "",
     }.items())
     # These are all the rights of every role except the owner, on tables, columns, routines and schemas.
@@ -742,8 +743,9 @@ def test_identity_owner_scope(cluster):
     lockable = ("identity.account", "identity.membership", "identity.session", "policy.control", 'policy."grant"',
                 "runtime.job")
     routines = [f"identity.{name}" for name in (
-        "clear_attempt", "create_first_owner", "open_setup", "reserve_attempt", "secret_is_linked", "setup_is_approved",
-        "setup_is_open", "sound_clock")]
+        "clear_attempt", "create_first_owner", "finish_recovery", "open_recovery", "open_setup", "recovery_account",
+        "reserve_attempt", "secret_is_linked", "set_account_state", "setup_is_approved", "setup_is_open",
+        "sound_clock")]
     sign_in = [f"identity.{name}" for name in (
         "count_code_try", "end_session", "finish_sign_in", "open_challenge", "sign_in_account", "touch_session")]
     expected = {
@@ -752,15 +754,18 @@ def test_identity_owner_scope(cluster):
         ("pip_sign_in", "USAGE"): ["identity"],
         ("pip_sign_in", "EXECUTE"): [*sign_in, "identity.reserve_attempt", "identity.sound_clock"],
         ("pip_identity", "USAGE"): ["identity", "policy", "runtime"],
-        ("pip_identity", "EXECUTE"): [*routines, *sign_in],
+        ("pip_identity", "EXECUTE"): [*routines, *sign_in, "identity.end_authority"],
         ("pip_identity", "SELECT"): [
             "identity.auth_failure", "identity.challenge", "identity.session", "identity.setup_approval",
-            *columns("identity.account", "credential_generation id login password_hash state"),
-            *columns("identity.factor", "account_id id kind last_step revoked_at secret_ref"),
+            *columns("identity.account", "credential_generation id login password_hash revision state"),
+            *columns("identity.factor", "account_id id kind last_step recovery_hash revoked_at secret_ref used_at"),
             *columns("identity.membership", "id owner_id principal_id state workspace_id"),
+            *columns("policy.control", "authority_generation owner_id revision stopped workspace_id"),
         ],
         ("pip_identity", "UPDATE"): [
-            "identity.account.id", "identity.membership.id", "identity.factor.last_step",
+            "identity.membership.id", *columns("identity.account", "credential_generation revision state"),
+            *columns("identity.factor", "last_step revoked_at used_at"),
+            *columns("policy.control", "authority_generation revision stopped"),
             *columns("identity.challenge", "consumed_at tries"), *columns("identity.session", "revoked_at seen_at"),
         ],
         ("pip_identity", "DELETE"): ["identity.auth_failure", "identity.challenge", "identity.setup_approval"],
@@ -1500,9 +1505,11 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path, capsys):
         for before, linked in ((lambda *_: None, False), (call_routine, True)):
             approval = start_again()
             lose_connection(before, lookup=False)
+            shown = []
             with pytest.raises(setup.SetupRefused, match="result is unknown"):
-                finish()
-            assert len(kept_secrets()) == 1  # Kept, because it may belong to an owner.
+                finish("", shown=shown)
+            assert len(kept_secrets()) == 1  # Kept, because it may belong to an owner. The codes are shown too.
+            assert setup.UNKNOWN in shown[-3] and len(shown[-2].splitlines()) == 10 and shown[-1] == setup.CLEAR
             monkeypatch.setattr(setup, "_call", call_routine)
             assert (rows() == owner_only) is linked
         # The question waits for a setup that is still being committed.
