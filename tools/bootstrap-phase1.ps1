@@ -41,7 +41,8 @@ function Assert-Runtime($folder, $pin) {
 try {
     foreach ($package in @(
         @{ Pin = $pins.python; Folder = "cpython-$($pins.python.version)"; Paths = @() },
-        @{ Pin = $pins.postgresql; Folder = "postgresql-$($pins.postgresql.version)"; Paths = @('pgsql/bin', 'pgsql/lib', 'pgsql/share') }
+        @{ Pin = $pins.postgresql; Folder = "postgresql-$($pins.postgresql.version)"; Paths = @('pgsql/bin', 'pgsql/lib', 'pgsql/share') },
+        @{ Pin = $pins.gitleaks; Folder = "gitleaks-$($pins.gitleaks.version)"; Paths = @() }
     )) {
         $target = Join-Path $runtime $package.Folder
         if (-not (Test-Path -LiteralPath $target)) {

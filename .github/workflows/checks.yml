@@ -1,0 +1,47 @@
+name: Checks
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build the pinned runtime
+        run: .\tools\bootstrap-phase1.ps1
+
+      # The runner is an administrator, and the tests refuse one. The older-server test needs a server that the
+      # runner does not have, so it runs on the laptop only.
+      - name: Test as a standard user
+        run: |
+          $password = ConvertTo-SecureString "$([guid]::NewGuid())aA1!" -AsPlainText -Force
+          $null = New-LocalUser -Name tester -Password $password
+          Add-LocalGroupMember -Group Users -Member tester
+          $null = New-Item -ItemType Directory C:\tester
+          icacls C:\tester /grant 'tester:(OI)(CI)F'
+          function Invoke-AsTester($arguments) {
+              $process = Start-Process -FilePath "$PWD\venv\Scripts\python.exe" -ArgumentList $arguments -Wait -PassThru `
+                  -Credential ([pscredential]::new('tester', $password)) -LoadUserProfile -WorkingDirectory $PWD `
+                  -RedirectStandardOutput C:\tester\out.txt -RedirectStandardError C:\tester\error.txt
+              Get-Content C:\tester\out.txt, C:\tester\error.txt
+              if ($process.ExitCode -ne 0) { throw "The command ended with $($process.ExitCode)." }
+          }
+          Invoke-AsTester '-B -m pytest -p no:cacheprovider --basetemp C:\tester\tmp -v tests/test_phase1_credentials.py -k secret_store'
+          Invoke-AsTester ('-B -m pytest -p no:cacheprovider --basetemp C:\tester\tmp -v --durations 5 tests ' +
+              '--deselect tests/integration/test_phase1_startup.py::test_old_server_refused_by_api_and_migrations')
+
+      - name: Check secrets, advisories and source
+        if: ${{ !cancelled() }}
+        run: |
+          venv\Scripts\python.exe -I -m pip --isolated --disable-pip-version-check install --no-deps --only-binary=:all: --require-hashes --uploaded-prior-to P7D --index-url https://pypi.org/simple -r tools/security-tools.lock
+          if ($LASTEXITCODE -ne 0) { throw 'The security tools could not be installed.' }
+          .\tools\check-source.ps1
