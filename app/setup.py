@@ -175,9 +175,8 @@ def recover(engine, ask, ask_hidden, show, clock=time.time) -> None:
         raise SetupRefused("These details are not right.")
     codes, code_hashes = _new_codes(show)
     challenge = secrets.token_bytes(32)
-    until = clock() + QR_SECONDS
-    _call(engine, "open_recovery", account.account_id, account.generation, attempt, challenge)
-    secret, _, step, attempt = _prove_authenticator(engine, login, ask, show, clock, until)
+    deadline = _call(engine, "open_recovery", account.account_id, account.generation, attempt, challenge)
+    secret, _, step, attempt = _prove_authenticator(engine, login, ask, show, clock, deadline.timestamp())
     _activate(engine, codes, ask, show, secret, "finish_recovery", challenge, used, attempt, step=step,
               after=(code_hashes,))
     show(CLEAR + "The new authenticator is ready and every session has ended. Delete the old entry in your app.")

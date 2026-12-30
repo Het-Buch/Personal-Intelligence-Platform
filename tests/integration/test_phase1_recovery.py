@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import re
 import secrets
 import sys
+from threading import Timer
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -214,13 +215,43 @@ def test_recovery_and_account_state(cluster, monkeypatch, tmp_path, capsys):
         assert command("recover", "now")[0] == 1 and failures() == 0 and everything() == before
 
         # The time ends while the QR is open. The earlier authenticator, session and codes still work.
+        real_call, ends = setup._call, []
+
+        def open_for(seconds):
+            """Let the stored recovery end after this time. Opening it is slow, which must not add a second deadline."""
+            def call(engine, routine, *values):
+                if routine != "open_recovery":
+                    return real_call(engine, routine, *values)
+                time.sleep(2)
+                stored = "SELECT expires_at FROM identity.challenge WHERE purpose = 'enrol'"
+                assert real_call(engine, routine, *values) == datetime.fromisoformat(sql(stored).stdout.strip())
+                sql("SET session_replication_role = replica; UPDATE identity.challenge "
+                    f"SET expires_at = clock_timestamp() + interval '{seconds} seconds'")
+                ends.append(datetime.fromisoformat(sql(stored).stdout.strip()))
+                return ends[-1]
+            return call
+
         with monkeypatch.context() as short:
-            short.setattr(setup, "QR_SECONDS", 0)
+            short.setattr(setup, "_call", open_for(0))
             assert command("recover", answers=[login, code], hidden=[password, codes[0]])[::2] == (
                 1, "The time is over and nothing has changed. Start again with the same codes.\n")
         assert failures() == 0 and session_works(session) and kept_secrets() == {owner.secret}
+        # The end on the screen is the stored one. A right code before it is refused if the last step waits past it.
+        with held(client, admin_env, sql, "SELECT FROM identity.workspace FOR UPDATE") as holder:
+            def code_then_wait():
+                proof = code()
+                Timer((ends[-1] - datetime.now(UTC)).total_seconds() + 0.5, holder.stdin.close).start()
+                return proof
+
+            with monkeypatch.context() as short:
+                short.setattr(setup, "_call", open_for(10))
+                result, printed, errors = command(
+                    "recover", answers=[login, code_then_wait], hidden=[password, codes[0]])
+        assert (result, errors) == (1, "The database stopped setup: Recovery was refused. Start again.\n")
+        assert f"It works until {ends[-1].astimezone():%H:%M:%S}." in printed
+        assert session_works(session) and kept_secrets() == {owner.secret} and generations() == "1 1"
+        sql("TRUNCATE identity.auth_failure")
         # A database that stops answering at the end leaves the earlier authenticator in use.
-        real_call = setup._call
 
         def lose(before_error, engine, routine, *values):
             if routine == "finish_recovery":

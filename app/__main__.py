@@ -63,7 +63,9 @@ def _refusal(request: Request) -> Refused | None:
     if headers.get("sec-fetch-site", "none") not in ("same-origin", "none") or (
             changes and headers.getlist("origin") != [f"http://{address}"]):
         return Refused(403, "wrong_origin", "This request did not come from the app.")
-    if "transfer-encoding" in headers:
+    # Logout is the one change without a body. Every other one must say how long its body is.
+    unsized = changes and "content-length" not in headers and request.url.path != "/v1/auth/logout"
+    if unsized or "transfer-encoding" in headers:
         return Refused(411, "length_needed", "Send the length of the request.")
     if int(headers.get("content-length", 0)) > BODY_LIMIT:
         return Refused(413, "too_large", "This request is too large.")
@@ -114,10 +116,11 @@ async def show_http_error(request: Request, error: HTTPException):
 
 @app.get("/v1/health")
 def health(request: Request):
-    engine = request.app.state.database_engine
-    if engine is not None:
+    engines = request.app.state.database_engine, request.app.state.sign_in_engine
+    if None not in engines:
         try:
-            probe_database(engine)
+            for engine in engines:
+                probe_database(engine)
         except (DatabasePolicyError, SQLAlchemyError):
             pass
         else:

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from argon2 import PasswordHasher
 import pytest
+from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 import uvicorn
 
@@ -57,16 +58,22 @@ class Browser:
     def __init__(self):
         self.cookies, self.flags, self.token, self.challenge = {}, {}, "", "x" * 43
 
-    def send(self, method, path, body=None, raw=None, **changed):
+    def send(self, method, path, body=None, raw=None, sized=True, **changed):
         headers = {
             "Origin": ORIGIN, "Content-Type": "application/json", sign_in.TOKEN_HEADER: self.token,
             "Cookie": "; ".join(f"{name}={value}" for name, value in self.cookies.items()),
         }
         headers |= {name.replace("_", "-"): value for name, value in changed.items()}
+        headers = {name: value for name, value in headers.items() if value is not None}
         connection = http.client.HTTPConnection("127.0.0.1", API_PORT, timeout=40)
         try:
-            connection.request(method, f"/v1{path}", raw if body is None else json.dumps(body),
-                               {name: value for name, value in headers.items() if value is not None})
+            if sized:
+                connection.request(method, f"/v1{path}", raw if body is None else json.dumps(body), headers)
+            else:  # The library always adds a length, so this writes the request without one.
+                connection.putrequest(method, f"/v1{path}")
+                for name, value in headers.items():
+                    connection.putheader(name, value)
+                connection.endheaders()
             response = connection.getresponse()
             text = response.read().decode()
         finally:
@@ -242,6 +249,9 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
             assert browser.send("POST", "/auth/login", raw=f'{{"password": "{owner.password}"').status == 422
             assert browser.send("POST", "/auth/login", raw="x" * (64 * 1024 + 1)).status == 413
             assert browser.send("POST", "/auth/login", raw=iter([b"{}"])).status == 411
+            for path in ("/auth/login", "/auth/verify"):
+                answer = browser.send("POST", path, sized=False)
+                assert (answer.status, answer.error["code"]) == (411, "length_needed")
             assert (browser.send("GET", "/auth/login").status, browser.send("GET", "/nothing").status) == (405, 404)
             assert failures() == 0 and count("identity.challenge") == 0
 
@@ -329,7 +339,7 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
             assert browser.send("POST", "/auth/logout").status == 204
             assert browser.cookies == {} and live() == 1
             browser.cookies = left
-            assert browser.send("POST", "/auth/logout").status == 204  # Doing it twice is harmless.
+            assert browser.send("POST", "/auth/logout", sized=False).status == 204  # Doing it twice is harmless.
             assert browser.send("GET", "/session").status == 401
             events = sql("SELECT use_case, count(*), count(DISTINCT correlation_id) FROM runtime.audit_event "
                          "WHERE actor_kind = 'account' GROUP BY use_case ORDER BY use_case").stdout.split()
@@ -351,6 +361,25 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
             force("UPDATE identity.account SET credential_generation = 2")
             assert browser.send("GET", "/session").status == 401
             force("UPDATE identity.account SET credential_generation = 1")
+
+            # A session that ends between the bind and the read gives nothing, so the answer is to sign in.
+            fresh()
+            browser = signed_in()
+            force("UPDATE identity.session SET expires_at = clock_timestamp() + interval '2 seconds'")
+            reading, reads = app.state.database_engine, []
+
+            def slow_read(connection, cursor, statement, *_):
+                if "scope_workspace" in statement:
+                    reads.append(statement)
+                    time.sleep(2.2)
+
+            event.listen(reading, "before_cursor_execute", slow_read)
+            try:
+                answer = browser.send("GET", "/session")
+            finally:
+                event.remove(reading, "before_cursor_execute", slow_read)
+            assert reads and (answer.status, answer.error["code"], answer.result) == (401, "sign_in_needed", None)
+            assert PRE_SESSION in browser.cookies and login(browser).status == 200  # The page can sign in with it.
 
             # Signing in again replaces a live session and keeps its last moment. A dead one gives 12 new hours.
             fresh()
@@ -416,9 +445,12 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
             with monkeypatch.context() as broken:
                 broken.setenv("PIP_PHASE1_SIGN_IN_PASSWORD", "wrong")
                 working, app.state.sign_in_engine = app.state.sign_in_engine, create_database_engine(SIGN_IN_ROLE)
-                answer = login(browser)
+                answer, health = login(browser), browser.send("GET", "/health")
                 app.state.sign_in_engine = working
             assert (answer.status, answer.error["code"], answer.error["retryable"]) == (503, "unavailable", True)
+            # The app is not ready when only one of its two logins works.
+            assert (health.status, health.text) == (503, '{"status":"unavailable"}')
+            assert browser.send("GET", "/health").status == 200
             fresh()
             assert login(browser).status == 200
 

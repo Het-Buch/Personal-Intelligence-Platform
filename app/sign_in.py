@@ -42,6 +42,10 @@ class Refused(Exception):
         return JSONResponse(body, status_code=self.status, headers=self.headers)
 
 
+def _sign_in_needed() -> Refused:
+    return Refused(401, "sign_in_needed", "Sign in first.")
+
+
 def _wrong_proof() -> Refused:
     """The same answer for an unknown, disabled or mistyped account, a wrong code and an old challenge."""
     return Refused(401, "sign_in_failed", "These sign-in details are not right.")
@@ -103,7 +107,7 @@ def owner_scope(request: Request):
     """Open one transaction that can only reach the records of the signed-in person."""
     proof = (_cookie(request, SESSION) or "").encode()
     if not proof:
-        raise Refused(401, "sign_in_needed", "Sign in first.")
+        raise _sign_in_needed()
     _count_request(proof)
     call(request.app.state.sign_in_engine, "touch_session", proof)
     with request.app.state.database_engine.begin() as connection:
@@ -112,8 +116,11 @@ def owner_scope(request: Request):
         except DBAPIError as error:
             if not _refused_by_database(error):
                 raise
-            raise Refused(401, "sign_in_needed", "Sign in first.") from None
+            raise _sign_in_needed() from None
         yield connection
+        # A read finds nothing once the scope has ended. If it is live now, it was live for every read before.
+        if connection.exec_driver_sql("SELECT identity.scope_workspace()").scalar_one() is None:
+            raise _sign_in_needed()
 
 
 def _result(request: Request, result: dict) -> JSONResponse:
