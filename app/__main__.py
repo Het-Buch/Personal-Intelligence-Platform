@@ -9,8 +9,9 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.exceptions import HTTPException
 import uvicorn
 
-from app import sign_in
+from app import file_import, sign_in
 from app.database import DatabasePolicyError, LOCAL_HOST, SIGN_IN_ROLE, create_database_engine, driver_summary
+from app.price_file import MAX_BYTES
 from app.sign_in import Refused
 
 
@@ -51,6 +52,7 @@ async def lifespan(application: FastAPI):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.state.database_engine = app.state.sign_in_engine = None
 app.include_router(sign_in.router)
+app.include_router(file_import.router)
 
 
 def _refusal(request: Request) -> Refused | None:
@@ -67,7 +69,8 @@ def _refusal(request: Request) -> Refused | None:
     unsized = changes and "content-length" not in headers and request.url.path != "/v1/auth/logout"
     if unsized or "transfer-encoding" in headers:
         return Refused(411, "length_needed", "Send the length of the request.")
-    if int(headers.get("content-length", 0)) > BODY_LIMIT:
+    limit = MAX_BYTES if (request.method, request.url.path) == ("POST", "/v1/imports") else BODY_LIMIT
+    if int(headers.get("content-length", 0)) > limit:
         return Refused(413, "too_large", "This request is too large.")
     return None
 

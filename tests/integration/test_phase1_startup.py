@@ -682,7 +682,7 @@ def test_identity_sign_in_and_permission_tables(cluster):
             SELECT *, CASE WHEN conrelid = 'identity.transaction_scope'::regclass OR connamespace = 'runtime'::regnamespace
                       THEN cardinality(conkey) ELSE 1 END AS width FROM pg_constraint
         ) AS k
-        WHERE contype = 'f' AND connamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
+        WHERE contype = 'f' AND connamespace::regnamespace::text IN ('identity', 'policy', 'runtime', 'ingest', 'evidence')
           AND NOT EXISTS (
               SELECT 1 FROM pg_index AS i WHERE i.indrelid = k.conrelid
               AND (i.indpred IS NULL OR pg_get_expr(i.indpred, i.indrelid) LIKE '(%_id IS NOT NULL)')
@@ -704,7 +704,7 @@ def test_identity_owner_scope(cluster):
     tables = sql("""
         SELECT c.oid::regclass, pg_get_userbyid(relowner), relrowsecurity AND relforcerowsecurity,
                (SELECT string_agg(polname, ' ' ORDER BY polname) FROM pg_policy WHERE polrelid = c.oid)
-        FROM pg_class AS c WHERE relkind = 'r' AND relnamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
+        FROM pg_class AS c WHERE relkind = 'r' AND relnamespace::regnamespace::text IN ('identity', 'policy', 'runtime', 'ingest', 'evidence')
     """).stdout.splitlines()
     locked, add = "binder_lock binder_read", "identity_add"
     assert sorted(tables) == sorted(f"{name}|pip_schema_owner|t|{policies}" for name, policies in {
@@ -717,16 +717,19 @@ def test_identity_owner_scope(cluster):
         "policy.control": f"{locked} {add} identity_change identity_read", 'policy."grant"': locked,
         "runtime.audit_event": f"{add} scope_add",
         "runtime.job": f"{locked} scope_read", "runtime.schedule": "",
+        "evidence.observation": "scope_add scope_read", "ingest.artifact": "",
+        "ingest.batch": "scope_add scope_change scope_read", "ingest.preview_row": "scope_add scope_change scope_read",
+        "ingest.receipt": "scope_add scope_read", "ingest.source": "scope_lock scope_read",
     }.items())
     # These are all the rights of every role except the owner, on tables, columns, routines and schemas.
     rights = sql("""
         WITH found (thing, acl) AS (
             SELECT oid::regclass::text, relacl FROM pg_class
-            WHERE relnamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
+            WHERE relnamespace::regnamespace::text IN ('identity', 'policy', 'runtime', 'ingest', 'evidence')
             UNION ALL SELECT attrelid::regclass || '.' || attname, attacl FROM pg_attribute WHERE attrelid >= 16384
             UNION ALL SELECT oid::regproc::text, COALESCE(proacl, acldefault('f', proowner)) FROM pg_proc
-            WHERE pronamespace::regnamespace::text IN ('identity', 'policy', 'runtime')
-            UNION ALL SELECT nspname, nspacl FROM pg_namespace WHERE nspname IN ('identity', 'policy', 'runtime')
+            WHERE pronamespace::regnamespace::text IN ('identity', 'policy', 'runtime', 'ingest', 'evidence')
+            UNION ALL SELECT nspname, nspacl FROM pg_namespace WHERE nspname IN ('identity', 'policy', 'runtime', 'ingest', 'evidence')
         ), entry AS (
             SELECT CASE grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(grantee) END AS role, privilege_type, thing
             FROM found, aclexplode(acl)
@@ -780,17 +783,28 @@ def test_identity_owner_scope(cluster):
             *columns("runtime.audit_event",
                      "actor_kind actor_ref correlation_id id outcome owner_id use_case workspace_id"),
         ],
-        ("pip_api", "USAGE"): ["identity", "runtime"],
+        ("pip_api", "USAGE"): ["evidence", "identity", "ingest", "runtime"],
         ("pip_worker", "USAGE"): ["identity", "runtime"],
         ("pip_scope_binder", "USAGE"): ["identity", "policy", "runtime"],
         ("pip_api", "EXECUTE"): [*readers, "identity.bind_session"],
         ("pip_worker", "EXECUTE"): [*readers, "identity.bind_job"],
         ("pip_scope_binder", "EXECUTE"): [*readers, "identity.bind_job", "identity.bind_session"],
-        ("pip_api", "INSERT"): audit,
+        ("pip_api", "INSERT"): [
+            *audit,
+            *columns("ingest.batch", "domain input_hash parser_version rights_revision schema_version source_id"),
+            *columns("ingest.receipt",
+                     "batch_id committed_count owner_id preview_revision selection_hash workspace_id"),
+            *columns("ingest.preview_row", "batch_id owner_id proposed reason revision row_no state workspace_id"),
+            *columns("evidence.observation", "available_at content_hash effective_at id owner_id payload prior_id quality "
+                     "revision rights_revision source_id source_item subject_key subject_kind workspace_id"),
+        ],
+        ("pip_api", "UPDATE"): [
+            "ingest.source.id", "ingest.preview_row.receipt_id", *columns("ingest.batch", "preview_revision state")],
         ("pip_worker", "INSERT"): audit,
         ("pip_scope_binder", "INSERT"): ["identity.transaction_scope"],
-        ("pip_api", "SELECT"): ["identity.owner_setting", *columns(
-            "runtime.job", "attempts created_at due_at id kind period_key state")],
+        ("pip_api", "SELECT"): [
+            "identity.owner_setting", "evidence.observation", "ingest.batch", "ingest.preview_row", "ingest.receipt",
+            "ingest.source", *columns("runtime.job", "attempts created_at due_at id kind period_key state")],
         ("pip_worker", "SELECT"): ["identity.owner_setting"],
         ("pip_scope_binder", "SELECT"): [
             "identity.transaction_scope",

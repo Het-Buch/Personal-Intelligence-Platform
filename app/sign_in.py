@@ -13,7 +13,7 @@ import time
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, NoResultFound
 
 from app import credentials, secret_store
 from app.identity_store import call, call_row, clock_is_sound, reserve
@@ -78,7 +78,7 @@ def _page_token(name: str, value: str) -> str:
     return hmac.digest(_token_key, f"{name}:{value}".encode(), "sha256").hex()
 
 
-def _with_page_token(name: str):
+def with_page_token(name: str):
     """Make a dependency that returns the cookie only when the request also carries its page token."""
     def checked(request: Request) -> bytes:
         value = _cookie(request, name)
@@ -89,17 +89,26 @@ def _with_page_token(name: str):
     return checked
 
 
-def _count_request(proof: bytes) -> None:
+def count_use(who: bytes, limit: int) -> None:
     # ponytail: one process counts in memory and starts again each minute, so a restart forgets it and two
     # neighbouring minutes can hold 120. Move the count to a shared store when a second process serves requests.
     minute = int(time.monotonic() // 60)
-    key = minute, sha256(proof).digest()
+    key = minute, sha256(who).digest()
     with _requests_lock:
         for old in [one for one in _requests if one[0] != minute]:
             del _requests[old]
         _requests[key] += 1
-        if _requests[key] > REQUESTS_A_MINUTE:
+        if _requests[key] > limit:
             raise _too_many(60)
+
+
+def _bind(connection, proof: bytes) -> None:
+    try:
+        connection.exec_driver_sql("SELECT identity.bind_session(%s)", (proof,))
+    except DBAPIError as error:
+        if not _refused_by_database(error):
+            raise
+        raise _sign_in_needed() from None
 
 
 @contextmanager
@@ -108,23 +117,26 @@ def owner_scope(request: Request):
     proof = (_cookie(request, SESSION) or "").encode()
     if not proof:
         raise _sign_in_needed()
-    _count_request(proof)
+    count_use(proof, REQUESTS_A_MINUTE)
     call(request.app.state.sign_in_engine, "touch_session", proof)
-    with request.app.state.database_engine.begin() as connection:
-        try:
-            connection.exec_driver_sql("SELECT identity.bind_session(%s)", (proof,))
-        except DBAPIError as error:
-            if not _refused_by_database(error):
-                raise
-            raise _sign_in_needed() from None
-        yield connection
-        # A read finds nothing once the scope has ended. If it is live now, it was live for every read before.
-        if connection.exec_driver_sql("SELECT identity.scope_workspace()").scalar_one() is None:
-            raise _sign_in_needed()
+    engine = request.app.state.database_engine
+    try:
+        with engine.begin() as connection:
+            _bind(connection, proof)
+            yield connection
+            # A read finds nothing once the scope has ended. If it is live now, it was live for every read before.
+            if connection.exec_driver_sql("SELECT identity.scope_workspace()").scalar_one() is None:
+                raise _sign_in_needed()
+    except (DBAPIError, NoResultFound) as error:
+        # Once the scope has ended, a write is refused or finds no row. Ask again whether the session is what ended.
+        if isinstance(error, NoResultFound) or getattr(error.orig, "sqlstate", None) == "42501":
+            with engine.begin() as connection:
+                _bind(connection, proof)
+        raise
 
 
-def _result(request: Request, result: dict) -> JSONResponse:
-    return JSONResponse({"request_id": str(request.state.request_id), "result": result})
+def result_answer(request: Request, result: dict, **options) -> JSONResponse:
+    return JSONResponse({"request_id": str(request.state.request_id), "result": result}, **options)
 
 
 class Body(BaseModel):
@@ -170,13 +182,13 @@ def read_session(request: Request):
         _set_cookie(response, PRE_SESSION, value)
         response.headers[TOKEN_HEADER] = _page_token(PRE_SESSION, value)
         return response
-    response = _result(request, {"workspace_id": str(workspace)})
+    response = result_answer(request, {"workspace_id": str(workspace)})
     response.headers[TOKEN_HEADER] = _page_token(SESSION, _cookie(request, SESSION))
     return response
 
 
 @router.post("/auth/login")
-def login(body: Login, request: Request, pre_session: bytes = Depends(_with_page_token(PRE_SESSION))):
+def login(body: Login, request: Request, pre_session: bytes = Depends(with_page_token(PRE_SESSION))):
     """Check the password. The answer opens the five-minute second step."""
     engine = _sign_in_engine(request)
     try:
@@ -194,11 +206,11 @@ def login(body: Login, request: Request, pre_session: bytes = Depends(_with_page
         if not _refused_by_database(error):
             raise
         raise _wrong_proof() from None
-    return _result(request, {"challenge": challenge, "seconds": 300})
+    return result_answer(request, {"challenge": challenge, "seconds": 300})
 
 
 @router.post("/auth/verify")
-def verify(body: Code, request: Request, pre_session: bytes = Depends(_with_page_token(PRE_SESSION))):
+def verify(body: Code, request: Request, pre_session: bytes = Depends(with_page_token(PRE_SESSION))):
     """Check the authenticator code and open the session."""
     engine = _sign_in_engine(request)
     challenge = body.challenge.encode()
@@ -219,7 +231,7 @@ def verify(body: Code, request: Request, pre_session: bytes = Depends(_with_page
         if not _refused_by_database(error):
             raise
         raise _wrong_proof() from None
-    response = _result(request, {"signed_in": True})
+    response = result_answer(request, {"signed_in": True})
     _set_cookie(response, SESSION, session)
     _drop_cookie(response, PRE_SESSION)
     response.headers[TOKEN_HEADER] = _page_token(SESSION, session)
@@ -227,7 +239,7 @@ def verify(body: Code, request: Request, pre_session: bytes = Depends(_with_page
 
 
 @router.post("/auth/logout", status_code=204)
-def logout(request: Request, session: bytes = Depends(_with_page_token(SESSION))):
+def logout(request: Request, session: bytes = Depends(with_page_token(SESSION))):
     """End this session and any session that replaced it."""
     call(request.app.state.sign_in_engine, "end_session", session, request.state.request_id)
     response = Response(status_code=204)

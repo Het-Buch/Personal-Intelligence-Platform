@@ -1,10 +1,11 @@
 """Read an `eod-v1` price file without trusting anything in it."""
 
 import csv
-from datetime import date
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 import io
 import re
+import time
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, ValidationError, model_validator
@@ -12,6 +13,8 @@ from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, Validatio
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 50_000
+MAX_SECONDS = 60
+INDIA = timezone(timedelta(hours=5, minutes=30))
 
 
 class FileRefused(ValueError):
@@ -56,18 +59,29 @@ class PriceRow(BaseModel):
     @model_validator(mode="after")
     def check_range(self):
         if not self.low <= min(self.open, self.close) <= max(self.open, self.close) <= self.high:
-            raise ValueError("unexpected range")
+            raise ValueError("open and close must lie between low and high")
+        if self.available_at > datetime.now(UTC):
+            raise ValueError("available_at must not be in the future")
+        if self.available_at.astimezone(INDIA).date() < self.session_date:
+            raise ValueError("available_at must not be before the session date")
         return self
+
+    def canonical(self) -> dict:
+        """Write equal prices and equal moments in one way, so that a repeated row compares as equal."""
+        prices = {name: format(getattr(self, name).normalize(), "f") for name in ("open", "high", "low", "close")}
+        moment = self.available_at.astimezone(UTC).isoformat()
+        return {**dict(self), **prices, "session_date": self.session_date.isoformat(), "available_at": moment}
 
 
 HEADER = list(PriceRow.model_fields)
 
 
-def _reason(error: ValidationError) -> str:
+def reason_for(error: ValidationError) -> str:
     """Name the fields to fix. Never repeat what the file said."""
-    fields = [str(item["loc"][0]) for item in error.errors(include_input=False) if item["loc"]]
+    errors = error.errors(include_input=False)
+    fields = [str(item["loc"][0]) for item in errors if item["loc"]]
     if not fields:
-        return "open and close must lie between low and high"
+        return str(errors[0]["ctx"]["error"])
     return "; ".join(f"{name} must be {PriceRow.model_fields[name].description}" for name in fields)
 
 
@@ -80,6 +94,7 @@ def read_prices(data: bytes) -> tuple[dict[int, PriceRow], dict[int, str]]:
     except UnicodeDecodeError:
         raise FileRefused("The file is not a UTF-8 CSV file.") from None
     rows, refused, line = {}, {}, 1
+    deadline = time.monotonic() + MAX_SECONDS
     lines = csv.reader(io.StringIO(text, newline=""), strict=True)
     try:
         if next(lines, None) != HEADER:
@@ -90,6 +105,8 @@ def read_prices(data: bytes) -> tuple[dict[int, PriceRow], dict[int, str]]:
             if lines.line_num != line:
                 raise FileRefused(f"Line {line} has a quoted value that runs past the end of the line.")
             line += 1
+            if time.monotonic() > deadline:
+                raise FileRefused("The file takes too long to read.")
             if not cells:
                 continue
             if len(rows) + len(refused) == MAX_ROWS:
@@ -100,7 +117,7 @@ def read_prices(data: bytes) -> tuple[dict[int, PriceRow], dict[int, str]]:
             try:
                 rows[lines.line_num] = PriceRow.model_validate(dict(zip(HEADER, cells)))
             except ValidationError as error:
-                refused[lines.line_num] = _reason(error)
+                refused[lines.line_num] = reason_for(error)
     except csv.Error:
         raise FileRefused(f"Line {line} is not valid CSV.") from None
     return rows, refused
