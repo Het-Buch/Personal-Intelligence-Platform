@@ -289,6 +289,18 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
                 event.remove(engine, "before_cursor_execute", end_session)
                 sql(f"UPDATE ingest.source SET review_due_at = NULL WHERE id = {SOURCE}")
             assert stored() == before
+
+            # The same when the step waits for the lock of another import until the rights have ended.
+            for step in (lambda: upload(owner, price_file(record(33))), lambda: confirm(owner, pending)):
+                sql(f"UPDATE ingest.source SET review_due_at = clock_timestamp() + interval '5 seconds' "
+                    f"WHERE id = {SOURCE}")
+                with held(client, admin_env, sql, f"SELECT FROM ingest.source WHERE id = {SOURCE} FOR NO KEY UPDATE"):
+                    late = pool.submit(step)
+                    wait_for(sql, waiting)
+                    time.sleep(5.2)
+                refused(late.result(20), 403, "source_not_allowed")
+                sql(f"UPDATE ingest.source SET review_due_at = NULL WHERE id = {SOURCE}")
+            assert stored() == before
             assert confirm(owner, pending).status == 201
 
             # A correction that lands between two reads of one answer never mixes two revisions.

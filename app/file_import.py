@@ -116,11 +116,14 @@ def _row(connection, statement: str, values: dict) -> dict:
 
 
 def _source(connection, source_id: UUID, lock: str = "") -> dict:
-    """Return the source only while its use is allowed."""
+    """Return the source only while its use is allowed. The clock is read after the wait for a lock, not before."""
+    if lock:
+        connection.exec_driver_sql("SELECT FROM ingest.source WHERE id = %s " + lock, (source_id,))  # nosec B608
     source = _row(connection, """
         SELECT workspace_id, rights_revision, rights_state = 'confirmed' AND purpose = %(purpose)s
             AND COALESCE(review_due_at > clock_timestamp(), true) AS allowed
-        FROM ingest.source WHERE id = %(id)s """ + lock, {"id": source_id, "purpose": PURPOSE})  # nosec B608
+        FROM ingest.source WHERE id = %(id)s
+    """, {"id": source_id, "purpose": PURPOSE})
     if not source["allowed"]:
         raise Refused(403, "source_not_allowed", "This source may not be used for prices now.")
     return source
