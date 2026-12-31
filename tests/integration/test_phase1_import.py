@@ -7,6 +7,7 @@ import secrets
 import sys
 import time
 
+from hypothesis import HealthCheck, Phase, example, given, settings, strategies as st
 import pytest
 from sqlalchemy import event
 
@@ -31,6 +32,16 @@ def record(number, **values):
     return {"listing_id": f"TEST-{number}", "source_record_id": f"record-{number}", **values}
 
 
+# A few records in up to three revisions, so that made-up files often repeat and correct each other. A few lines
+# contradict the others, with the price of another record, another day or another close.
+LINES = st.tuples(st.integers(1, 3), st.integers(1, 3),
+                  st.sampled_from(("", "", "", "", "", "", "listing", "day", "close")))
+FILES = st.lists(st.lists(LINES, min_size=1, max_size=12), min_size=1, max_size=2)
+# Later files that build on kept records: a newer revision, a late older one, a record that moves to another day, and a
+# record that claims the price of another. Random files seldom reach these.
+LATER = [[(1, 1, ""), (3, 2, "")], [(1, 2, ""), (3, 1, "")], [(1, 3, "day"), (2, 1, "listing")]]
+
+
 @pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
 def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, caplog):
     _, api_env, migration_env, client, admin_env = cluster
@@ -45,6 +56,7 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
     monkeypatch.setenv("PIP_PHASE1_DB_PORT", str(DB_PORT))
     for name in ("PIP_PHASE1_DB_PASSWORD", "PIP_PHASE1_SIGN_IN_PASSWORD"):
         monkeypatch.setenv(name, api_env[name])
+    monkeypatch.setenv("HYPOTHESIS_STORAGE_DIRECTORY", str(tmp_path / "hypothesis"))  # Nothing stays in the project.
     monkeypatch.setattr(file_import, "IMPORTS_A_MINUTE", 1000)
     monkeypatch.setattr(sign_in, "REQUESTS_A_MINUTE", 1000)
 
@@ -325,6 +337,63 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
             opened(owner, record(36))
             assert sorted(sign_in._requests.values()) == [1, 1]
             monkeypatch.setattr(sign_in, "time", time)
+
+            # Whatever the files say, a repeat adds nothing, and what is kept never changes and stays in order.
+            seen, tried = dict.fromkeys(("ready", "duplicate", "conflict", "newer"), 0), []
+
+            def evidence(name):
+                return json.loads(value(
+                    "SELECT COALESCE(jsonb_agg(to_jsonb(o) ORDER BY source_item, revision), '[]') "
+                    f"FROM evidence.observation AS o WHERE source_item LIKE '{name}-%'"))
+
+            def bring_in(data):
+                item = upload(owner, data).result
+                first, revision = {**dict.fromkeys(seen, 0), **counts(item)}, 1
+                clashes = [(row["row"], None) for row in show(owner, item, "?state=conflict").result["rows"]]
+                if clashes:
+                    assert correct(owner, item, *clashes).status == 200
+                    revision = 2
+                done = confirm(owner, item, revision)
+                assert done.status == 201, done.text
+                assert done.result["receipt"]["committed_count"] == first["ready"]
+                return first
+
+            # Each set takes seconds, so there are few, and a failing one is shown as it is and not made smaller.
+            @settings(max_examples=7, deadline=None, database=None, derandomize=True,
+                      phases=[Phase.explicit, Phase.generate], suppress_health_check=list(HealthCheck))
+            @given(FILES)
+            @example(LATER)
+            def replay(files):
+                tried.append(files)
+                name, before = f"set{len(tried)}", []
+                for lines in files:
+                    data = price_file(*(record(0, source_record_id=f"{name}-{number}", revision=str(revision),
+                                               listing_id=f"{name}-{number + (odd == 'listing')}",
+                                               session_date="2026-12-28" if odd == "day" else "2026-12-29",
+                                               close="100.5" if odd == "close" else "100")
+                                        for number, revision, odd in lines))
+                    first = bring_in(data)
+                    after = evidence(name)
+                    assert len(after) == len(before) + first["ready"] and all(row in after for row in before)
+                    again = bring_in(data)
+                    assert again == {**first, "ready": 0, "duplicate": first["ready"] + first["duplicate"]}
+                    assert evidence(name) == after
+                    newest, prices = {}, {}
+                    for row in after:
+                        earlier = newest.get(row["source_item"])
+                        assert row["prior_id"] == (earlier and earlier["id"])
+                        price = row["subject_key"], row["effective_at"]
+                        assert prices.setdefault(price, row["source_item"]) == row["source_item"]
+                        assert earlier is None or price == (earlier["subject_key"], earlier["effective_at"])
+                        newest[row["source_item"]] = row
+                    before = after
+                    for state in ("ready", "duplicate", "conflict"):
+                        seen[state] += first[state]
+                    seen["newer"] += sum(row["prior_id"] is not None for row in after)
+
+            replay()
+            print(f"replay: {len(tried)} sets, {seen}")
+            assert all(seen.values())  # The made-up files reached every outcome.
 
             # Pages follow one revision, and the largest and the worst file both finish in reasonable time.
             many = opened(owner, *(record(number) for number in range(1000, 1150)))
