@@ -111,8 +111,10 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
         body = {"changes": [{"row": row, "values": values} for row, values in changes]}
         return browser.send("PATCH", f"/imports/{item['import_id']}/preview", body, If_Match=tag)
 
-    def confirm(browser, item, revision=1):
-        return browser.send("POST", f"/imports/{item['import_id']}/confirm", {"preview_revision": revision})
+    def confirm(browser, item, revision=1, key=None):
+        """Confirm with one key for each import and revision, unless the test gives another."""
+        return browser.send("POST", f"/imports/{item['import_id']}/confirm", {"preview_revision": revision},
+                            Idempotency_Key=key or sha256(f"{item['import_id']}/{revision}".encode()).hexdigest())
 
     def kept(where="true"):
         return int(value(f"SELECT count(*) FROM evidence.observation WHERE {where}"))
@@ -202,6 +204,20 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
             assert both[0].result == both[1].result == confirm(owner, item, 2).result
             receipt = both[0].result["receipt"]
             assert receipt["committed_count"] == 8 and both[0].result["state"] == "confirmed"
+            # The receipt and its one job are kept together. The database filled in whose work it is.
+            assert value(f"""
+                SELECT j.kind, j.state, j.principal_id = {OWNER}, j.input ->> 'receipt_id' = '{receipt["id"]}',
+                       (j.authority_generation, j.privacy_generation) = (c.authority_generation, c.privacy_generation)
+                FROM runtime.job AS j JOIN policy.control AS c ON c.workspace_id = j.workspace_id
+                WHERE j.id = '{receipt["job_id"]}'""") == "import_summary|queued|t|t|t"
+            assert value("SELECT count(*) FROM runtime.job") == value("SELECT count(*) FROM runtime.mutation_key") == "1"
+            # A repeat needs a key too. The key of another confirmation is refused, before anything else is said.
+            known = sha256(f"{item['import_id']}/2".encode()).hexdigest()
+            for bad, status, code in ((None, 428, "key_needed"), ("short", 422, "invalid"), ("x" * 65, 422, "invalid")):
+                refused(owner.send("POST", f"/imports/{item['import_id']}/confirm", {"preview_revision": 2},
+                                   Idempotency_Key=bad), status, code)
+            refused(confirm(owner, item, 1, key=known), 409, "key_used")
+            assert confirm(owner, item, 2, key="another-key-of-mine").result == both[0].result
             assert counts(both[0].result) == {"committed": 8, "duplicate": 2, "left_out": 5}
             assert kept() == 8 and value("SELECT count(*) FROM ingest.receipt") == "1"
             assert kept("quality = 'unverified_corrected' AND source_item = 'record-3'") == 1
@@ -243,6 +259,25 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
                 time.sleep(0.5)
             assert sorted((first.result(20).status, second.result(20).status)) == [201, 409]
             assert kept("source_item = 'record-30'") == 1
+
+            # Two imports of two sources with one key at once. Both find the key unused and wait to write it. One is
+            # kept, and the other leaves nothing behind.
+            sql(insert("ingest.source", id=uid(60), owner_id=OWNER, workspace_id=HOME, provider="'second'",
+                       purpose="'daily_prices'", rights_state="'confirmed'"))
+            shared = [opened(owner, record(90)), opened(owner, record(91), source=uid(60))]
+            before = [value(f"SELECT count(*) FROM {table}") for table in ("runtime.job", "ingest.receipt")]
+            browsers = visitor(OWNER), visitor(OWNER)
+            with held(client, admin_env, sql,
+                      "LOCK TABLE runtime.mutation_key IN SHARE MODE; SELECT pg_current_xact_id()"):
+                asked = [pool.submit(confirm, browser, one, key="one-key-for-two-files")
+                         for browser, one in zip(browsers, shared)]
+                wait_for(sql, "pid = pg_backend_pid() AND 2 = (SELECT count(*) FROM pg_stat_activity AS w "
+                              "WHERE w.wait_event_type = 'Lock' AND w.wait_event = 'relation' AND w.usename = 'pip_api')")
+            both = [one.result(20) for one in asked]
+            assert sorted(one.status for one in both) == [201, 409]
+            refused(next(one for one in both if one.status == 409), 409, "key_used")
+            assert [value(f"SELECT count(*) FROM {table}") for table in ("runtime.job", "ingest.receipt")] == [
+                str(int(one) + 1) for one in before]
 
             # A correction and a confirmation at once: whichever is second finds that the preview has moved on.
             race = opened(owner, record(31))

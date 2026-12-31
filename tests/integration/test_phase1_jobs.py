@@ -1,17 +1,20 @@
 """Claim, run and recover made-up jobs of two owners in a disposable database."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
+from pathlib import Path
 import subprocess
 import sys
 from threading import Event
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import event
 
-from app import error_log, runner
+from app import error_log, local_sink, runner
 from app.database import ROOT, SIGN_IN_ROLE, WORKER_ROLE, create_database_engine
 from app.identity_store import call_row
 from test_phase1_startup import DB_PORT, PATCHED_BIN, cluster, held, insert, run, uid, wait_for
@@ -21,8 +24,9 @@ OWNER, GUEST, HOME, GUEST_HOME, GRANT = (uid(number) for number in range(1, 6))
 ENCODED = "'$argon2id$v=19$m=65536,t=3,p=4$" + "A" * 22 + "$" + "A" * 43 + "'"
 
 
-@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
-def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
+@contextmanager
+def made_up_jobs(cluster, monkeypatch):
+    """Prepare two owners in an empty database, and give a test the means to add, watch and disturb jobs."""
     _, api_env, migration_env, client, admin_env = cluster
     run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env)
 
@@ -106,9 +110,21 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
     monkeypatch.setenv("PIP_PHASE1_DB_PORT", str(DB_PORT))
     monkeypatch.setenv("PIP_PHASE1_WORKER_PASSWORD", api_env["PIP_PHASE1_WORKER_PASSWORD"])
     monkeypatch.setenv("PIP_PHASE1_SIGN_IN_PASSWORD", api_env["PIP_PHASE1_SIGN_IN_PASSWORD"])
+    # NullPool keeps no connection, so nothing has to be closed here.
     engine, sign_in = create_database_engine(WORKER_ROLE), create_database_engine(SIGN_IN_ROLE)
-    pool = ThreadPoolExecutor(2)
-    try:
+    monkeypatch.setattr(local_sink, "FOLDER", Path(api_env["PIP_LOCAL_FOLDER"]) / "notices")
+    with ThreadPoolExecutor(2) as pool:
+        yield SimpleNamespace(**locals())
+
+
+@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
+def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
+    with made_up_jobs(cluster, monkeypatch) as made:
+        # The notice that follows a finished import has its own test.
+        monkeypatch.setattr(runner, "publish", lambda connection, job: None)
+        sql, value, force, add_job, job, remade, switch, expire, lost, finish = (getattr(made, name) for name in (
+            "sql", "value", "force", "add_job", "job", "remade", "switch", "expire", "lost", "finish"))
+        engine, pool, api_env, client, admin_env = made.engine, made.pool, made.api_env, made.client, made.admin_env
         # Each job reads only the receipt that it names, for either owner, and runs once.
         mine, other = add_job(receipt=7), add_job(GUEST, GUEST_HOME, receipt=3)
         # One without its own receipt fails at once. A receipt of no rows is a good result.
@@ -242,15 +258,14 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
             force(f"UPDATE runtime.job SET lease_expires_at = clock_timestamp() + interval '3 seconds' "
                   f"WHERE id = '{lease.job_id}'")
             time.sleep(4)
-            return "{}"
+            return *runner.DONE, "{}"
 
         monkeypatch.setitem(runner.KINDS, "import_summary", long)
         monkeypatch.setattr(runner, "RENEW_SECONDS", 1)
         lasting = add_job()
         assert runner.run_next(engine) and job(lasting) == ["done", 1, {}, ["done"]]
-        monkeypatch.undo()
-        monkeypatch.setenv("PIP_PHASE1_DB_PORT", str(DB_PORT))
-        monkeypatch.setenv("PIP_PHASE1_WORKER_PASSWORD", api_env["PIP_PHASE1_WORKER_PASSWORD"])
+        monkeypatch.setitem(runner.KINDS, "import_summary", runner.import_summary)
+        monkeypatch.setattr(runner, "RENEW_SECONDS", 20)
 
         # A stop waits for a publication that is under way. Then it keeps waiting jobs out of the queue without
         # using a try, and ends a running one.
@@ -339,7 +354,7 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
 
         # A schedule that slept for three days makes one job for the newest day, and asking again makes none.
         schedule, timer = uid(60), uid(7)
-        monkeypatch.setitem(runner.KINDS, "made_up_run", lambda lease, job: "{}")
+        monkeypatch.setitem(runner.KINDS, "made_up_run", lambda lease, job: (*runner.DONE, "{}"))
         sql(insert('policy."grant"', id=timer, owner_id=OWNER, workspace_id=HOME, service_key="'job_runner'",
                    purpose="'made_up_run'", target_kind="'identity.workspace'", target_ref=HOME, valid_from="now()"))
         sql(insert("runtime.schedule", id=schedule, owner_id=OWNER, workspace_id=HOME, kind="'made_up_run'",
@@ -402,7 +417,7 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
                 else:
                     lose()
                     stop.now += next(left)
-                return "{}"
+                return *runner.DONE, "{}"
 
             stop = Clock()
             with monkeypatch.context() as patch:
@@ -447,13 +462,11 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
         final = job(killed)
         assert final == ["done", 2, {"receipts": 1, "committed": 5}, ["lost", "done"]]
         runner.sweep(engine)
-        assert not runner.run_next(engine) and job(killed) == final
+        while runner.run_next(engine):  # The real program also queued the notice.
+            pass
+        assert job(killed) == final
 
         # Scopes are removed an hour after they end.
         force("UPDATE identity.transaction_scope SET expires_at = now() - interval '2 hours'")
         runner.sweep(engine)
         assert value("SELECT count(*) FROM identity.transaction_scope") == "0"
-    finally:
-        pool.shutdown()
-        engine.dispose()
-        sign_in.dispose()

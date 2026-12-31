@@ -2,20 +2,25 @@
 
 from contextlib import contextmanager
 from hashlib import sha256
+import json
 import logging
 import random
 import secrets
 import signal
 from threading import Event, Thread
 from time import monotonic
+from uuid import uuid4
 
 from sqlalchemy.exc import DBAPIError
 
+from app import local_sink
 from app.database import WORKER_ROLE, create_database_engine
 from app.error_log import keep, trace
 
 
 MAX_ATTEMPTS = 3
+MAX_SENDS = 3
+DONE = "done", "done", None
 RENEW_SECONDS = 20
 LOOK_SECONDS = 10
 SWEEP_SECONDS = 30
@@ -29,6 +34,10 @@ class LeaseLost(Exception):
 
 class CannotRun(Exception):
     """This job can never succeed. The reason is a fixed code without private values."""
+
+
+class TryAgain(Exception):
+    """This job may succeed later. The reason is a fixed code without private values."""
 
 
 class Lease:
@@ -67,25 +76,31 @@ class Lease:
             return dict(connection.exec_driver_sql(
                 "SELECT period_key, input_revision, input, attempts FROM runtime.job").mappings().one())
 
+    def hold(self, connection) -> None:
+        """Renew the lease, or undo this transaction. This must be its last write."""
+        self._change(connection, "lease_expires_at = clock_timestamp() + interval '60 seconds'", {})
+
     def renew(self) -> None:
         with self.bound() as connection:
-            self._change(connection, "lease_expires_at = clock_timestamp() + interval '60 seconds'", {})
+            self.hold(connection)
 
     def finish(self, state: str, outcome: str, reason: str | None = None, result: str | None = None,
-               delay: float = 0) -> None:
-        """Keep the outcome and the result together, or neither."""
+               delay: float = 0, also=None) -> None:
+        """Keep the outcome, the result and what else belongs to them together, or nothing."""
         with self.bound() as connection:
             connection.exec_driver_sql("""
                 UPDATE runtime.attempt SET finished_at = clock_timestamp(), outcome = %s, reason_code = %s
                 WHERE lease_token = %s AND finished_at IS NULL
             """, (outcome, reason, self.token))
+            if also:
+                also(connection)
             self._change(connection, "state = %(state)s, result = %(result)s::jsonb, lease_expires_at = NULL, "
                          "lease_proof_hash = NULL, due_at = clock_timestamp() + %(delay)s * interval '1 second'",
                          {"state": state, "result": result, "delay": delay})
 
 
-def import_summary(lease: Lease, job: dict) -> str:
-    """Return the counts of the import receipt that this job names, as JSON text made by the database."""
+def import_summary(lease: Lease, job: dict) -> tuple:
+    """Finish with the counts of the import receipt that this job names, and a notice about it."""
     with lease.bound() as connection:
         # The database shows this job one receipt at most: the one that it names, in its own workspace.
         counts = connection.exec_driver_sql(
@@ -93,10 +108,98 @@ def import_summary(lease: Lease, job: dict) -> str:
         ).scalar_one_or_none()
     if counts is None:
         raise CannotRun("no_receipt")
-    return counts
+    return *DONE, counts, 0, lambda connection: publish(connection, job)
 
 
-KINDS = {"import_summary": import_summary}
+def publish(connection, job: dict) -> None:
+    """Write one notice for the receipt and queue its delivery. A repeated job finds the first notice."""
+    receipt, notice = job["input"]["receipt_id"], uuid4()
+    # Only the job of a person makes a notice. A service needs its own grant for a delivery first.
+    added = connection.exec_driver_sql("""
+        INSERT INTO runtime.outbox (id, event_key, consumer, purpose, result_revision, payload_ref)
+        SELECT %(id)s, 'receipt/' || %(receipt)s::text, 'owner', 'import_done', %(revision)s, %(receipt)s::text
+        WHERE identity.scope_principal() IS NOT NULL
+        ON CONFLICT DO NOTHING
+    """, {"id": notice, "receipt": receipt, "revision": job["input_revision"]}).rowcount
+    if added:
+        connection.exec_driver_sql("""
+            INSERT INTO runtime.job (id, kind, occurrence_key, period_key, input_revision, input)
+            VALUES (%s, 'local_delivery', %s, 'once', 1, %s)
+        """, (uuid4(), f"{notice}/1", json.dumps({"receipt_id": receipt, "outbox_id": str(notice)})))
+
+
+def _move(connection, notice: str, state: str, attempt=None, attempt_state: str | None = None) -> None:
+    """Change the state of the notice and of its last attempt. The database refuses a move that is not allowed."""
+    if attempt:
+        connection.exec_driver_sql("""
+            UPDATE runtime.delivery SET state = %(state)s,
+                completed_at = CASE WHEN %(state)s IN ('delivered', 'failed') THEN clock_timestamp() END
+            WHERE id = %(id)s
+        """, {"state": attempt_state or state, "id": attempt})
+    connection.exec_driver_sql("UPDATE runtime.outbox SET state = %s WHERE id = %s", (state, notice))
+
+
+def local_delivery(lease: Lease, job: dict) -> tuple:
+    """Send one notice at most once. An attempt without a known outcome is looked up and never just sent again."""
+    notice, tried = job["input"]["outbox_id"], False
+    while True:
+        with lease.bound() as connection:
+            connection.exec_driver_sql("SELECT FROM runtime.outbox WHERE id = %s FOR UPDATE", (notice,))
+            found = connection.exec_driver_sql("""
+                SELECT o.state, r.committed_count, d.id AS attempt, d.attempt_key, COALESCE(d.attempt_no, 0) AS sends,
+                       COALESCE(o.expires_at <= clock_timestamp(), false)
+                       OR o.privacy_generation <> identity.scope_privacy() AS passed
+                FROM runtime.outbox AS o CROSS JOIN ingest.receipt AS r LEFT JOIN LATERAL (
+                    SELECT id, attempt_key, attempt_no FROM runtime.delivery WHERE outbox_id = o.id
+                    ORDER BY attempt_no DESC LIMIT 1
+                ) AS d ON true WHERE o.id = %s
+            """, (notice,)).one()
+            state, attempt, key = found.state, found.attempt, found.attempt_key
+            if state == "pending" and found.passed:
+                state = "suppressed"
+                _move(connection, notice, state)
+            elif state == "pending":
+                attempt, key = uuid4(), uuid4()
+                connection.exec_driver_sql("""
+                    INSERT INTO runtime.delivery (id, outbox_id, attempt_no, attempt_key, channel)
+                    VALUES (%s, %s, %s, %s, 'local_file')
+                """, (attempt, notice, found.sends + 1, key))
+                _move(connection, notice, "released")
+            elif state == "released":
+                _move(connection, notice, "unknown", attempt)
+            lease.hold(connection)
+        if state not in ("pending", "released", "unknown"):
+            return *DONE, json.dumps({"notice": state})
+
+        # The attempt is on record now, so a stop at any point from here on is found by the next run.
+        try:
+            if state == "pending":
+                tried = True
+                sent = local_sink.send(key, f"Your import is done. Rows kept: {found.committed_count}.\n")
+            else:
+                sent = local_sink.look_up(key)
+        except OSError as error:
+            log.error("Job %s could not use the notice folder: %s.", lease.job_id, trace(error))
+            if state == "pending":
+                continue
+            raise TryAgain("sink") from None
+        if sent:
+            return *DONE, '{"notice": "delivered"}', 0, lambda connection: _move(
+                connection, notice, "delivered", attempt)
+        if state == "pending":
+            continue
+        # It is certain now that this attempt was not sent and never will be.
+        last = found.sends >= MAX_SENDS
+        with lease.bound() as connection:
+            _move(connection, notice, "failed" if last else "pending", attempt, "failed")
+            lease.hold(connection)
+        if last:
+            return "failed", "failed", "not_sent"
+        if tried:
+            raise TryAgain("not_sent")
+
+
+KINDS = {"import_summary": import_summary, "local_delivery": local_delivery}
 
 
 def claim(engine) -> Lease | None:
@@ -107,12 +210,12 @@ def claim(engine) -> Lease | None:
 
 
 def sweep(engine) -> None:
-    """Return lost jobs to the queue, remake jobs of a passed authority, make due jobs and remove old scopes.
+    """Return lost jobs to the queue, remake jobs of a passed authority, close what ended jobs left, make due jobs.
 
     One routine that fails does not hold up the others or the queue.
     """
-    for routine in ("runtime.recover_jobs()", "runtime.refresh_job()", "runtime.dispatch_schedules()",
-                    "identity.clear_old_scopes()"):
+    for routine in ("runtime.recover_jobs()", "runtime.refresh_job()", "runtime.close_notices()",
+                    "runtime.dispatch_schedules()", "identity.clear_old_scopes()"):
         try:
             for _ in range(MAX_REFRESHED):
                 with engine.begin() as connection:
@@ -145,15 +248,16 @@ def work(lease: Lease) -> None:
             if lease.kind not in KINDS:
                 outcome = "failed", "failed", "unknown_kind"
             else:
-                outcome = "done", "done", None, KINDS[lease.kind](lease, job)
-        except DBAPIError as error:
+                outcome = KINDS[lease.kind](lease, job)
+        except (DBAPIError, TryAgain) as error:
             log.error("Job %s failed: %s.", lease.job_id, trace(error))
-            # Every kind here only reads before its outcome, so the whole job is safe to repeat.
+            reason = str(error) if isinstance(error, TryAgain) else "database"
+            # Every kind here is safe to repeat: it only reads before its outcome, or records each step first.
             if job["attempts"] < MAX_ATTEMPTS:
                 delay = random.uniform(0, 2 ** (job["attempts"] - 1))  # nosec B311
-                outcome = "retry_wait", "retry", "database", None, delay
+                outcome = "retry_wait", "retry", reason, None, delay
             else:
-                outcome = "failed", "failed", "database"
+                outcome = "failed", "failed", reason
         except LeaseLost:
             raise
         except CannotRun as refusal:

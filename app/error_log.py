@@ -13,7 +13,8 @@ from app.database import ROOT
 
 
 APP = ROOT / "app"
-FOLDER = Path(os.environ.get("PIP_LOG_FOLDER") or Path.home() / ".personal-intelligence-platform" / "logs")
+LOCAL = Path(os.environ.get("PIP_LOCAL_FOLDER") or Path.home() / ".personal-intelligence-platform")
+FOLDER = LOCAL / "logs"
 MAX_BYTES = 1_000_000
 OLDER_FILES = 4
 

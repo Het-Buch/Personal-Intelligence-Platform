@@ -6,7 +6,7 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Path, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import Field, ValidationError, create_model
 
 from app.price_file import HEADER, FileRefused, PriceRow, read_prices, reason_for
@@ -103,6 +103,10 @@ def _changed(status: int = 409) -> Refused:
     return Refused(status, "preview_changed", "This preview has changed. Load it again.", retryable=True)
 
 
+def _key_used() -> Refused:
+    return Refused(409, "key_used", "This key belongs to another confirmation. Use a new one.")
+
+
 def _rights_changed() -> Refused:
     return Refused(403, "source_not_allowed", "The rights of this source changed. Import the file again.")
 
@@ -172,7 +176,8 @@ def _summary(connection, batch: dict, state: str | None = None, line: int = 0, l
                 WHERE row_no > %(line)s AND (%(status)s::text IS NULL OR status = %(status)s)
                 ORDER BY row_no LIMIT %(limit)s) AS page) AS rows,
             (SELECT jsonb_build_object('id', id, 'preview_revision', preview_revision,
-                                       'committed_count', committed_count, 'confirmed_at', confirmed_at)
+                                       'committed_count', committed_count, 'confirmed_at', confirmed_at,
+                                       'job_id', job_id)
              FROM ingest.receipt WHERE batch_id = b.id) AS receipt
         FROM ingest.batch AS b WHERE b.id = %(id)s
     """, {**batch, "status": state, "line": line, "limit": limit}).mappings().one()  # nosec B608
@@ -284,14 +289,29 @@ def correct_import(body: Correction, request: Request, import_id: UUID,
 
 
 @router.post("/{import_id}/confirm", dependencies=[page_token])
-def confirm_import(body: Confirmation, request: Request, import_id: UUID):
+def confirm_import(body: Confirmation, request: Request, import_id: UUID,
+                   key: Annotated[str | None, Header(alias="Idempotency-Key", pattern="^[A-Za-z0-9_-]{16,64}$")] = None):
     """Keep the ready rows as evidence, once. Asking again returns the same receipt."""
+    if key is None:
+        raise Refused(428, "key_needed", "Send a key for this confirmation, so that a repeat is safe.")
+    digest = sha256(f"{import_id}/{body.preview_revision}".encode()).digest()
     with import_scope(request) as connection:
         batch = _batch(connection, import_id, lock=True)
+        used = connection.exec_driver_sql("""
+            SELECT request_digest FROM runtime.mutation_key WHERE operation = 'ingest.confirm' AND client_key = %s
+        """, (key,)).scalar_one_or_none()
+        if used not in (None, digest):
+            raise _key_used()
         if body.preview_revision != batch["preview_revision"]:
             raise _changed()
         if batch["state"] == "preview":
-            _keep(connection, batch)
+            receipt = _keep(connection, batch)
+            # Another confirmation can take the key while this one works. Then all of this is undone.
+            if connection.exec_driver_sql("""
+                INSERT INTO runtime.mutation_key (operation, client_key, request_digest, receipt_ref, response_kind)
+                VALUES ('ingest.confirm', %s, %s, %s, 'ingest.receipt') ON CONFLICT DO NOTHING
+            """, (key, digest, receipt)).rowcount != 1:
+                raise _key_used()
             summary = _finish(connection, request, "ingest.confirm", batch)
         else:
             summary = _summary(connection, batch)
@@ -299,8 +319,8 @@ def confirm_import(body: Confirmation, request: Request, import_id: UUID):
     return _answer(request, summary, 201)
 
 
-def _keep(connection, batch: dict) -> None:
-    """Write the receipt, use up the ready rows and add their evidence. The locks are already held."""
+def _keep(connection, batch: dict) -> UUID:
+    """Write the receipt and its job, use up the ready rows and add their evidence. The locks are already held."""
     found = connection.exec_driver_sql(PREVIEW + """
         SELECT count(*) FILTER (WHERE status IN ('refused', 'conflict')) AS open,
                count(*) FILTER (WHERE status = 'ready') AS amount,
@@ -311,13 +331,19 @@ def _keep(connection, batch: dict) -> None:
     """, batch).mappings().one()  # nosec B608
     if found["open"]:
         raise Refused(409, "rows_open", "Correct or leave out every refused and conflicting line first.")
-    batch = {**batch, **found}
-    batch["receipt"] = connection.exec_driver_sql("""
+    # A receipt never changes, so its job comes first.
+    batch = {**batch, **found, "receipt": uuid4(), "job": uuid4()}
+    connection.exec_driver_sql("""
+        INSERT INTO runtime.job (id, kind, occurrence_key, period_key, input_revision, input)
+        VALUES (%(job)s, 'import_summary', %(receipt)s || '/1', 'once', 1,
+                jsonb_build_object('receipt_id', %(receipt)s::uuid))
+    """, batch)
+    connection.exec_driver_sql("""
         INSERT INTO ingest.receipt
-            (owner_id, workspace_id, batch_id, preview_revision, selection_hash, committed_count)
-        SELECT owner_id, workspace_id, id, preview_revision, %(digest)s, %(amount)s
-        FROM ingest.batch WHERE id = %(id)s RETURNING id
-    """, batch).scalar_one()
+            (id, owner_id, workspace_id, batch_id, preview_revision, selection_hash, committed_count, job_id)
+        SELECT %(receipt)s, owner_id, workspace_id, id, preview_revision, %(digest)s, %(amount)s, %(job)s
+        FROM ingest.batch WHERE id = %(id)s
+    """, batch)
     connection.exec_driver_sql("""
         UPDATE ingest.preview_row SET receipt_id = %(receipt)s WHERE batch_id = %(id)s AND id = ANY(%(ready)s::uuid[])
     """, batch)
@@ -335,3 +361,4 @@ def _keep(connection, batch: dict) -> None:
         FROM numbered AS n LEFT JOIN newest ON newest.source_item = n.item, ingest.batch AS b WHERE b.id = %(id)s
     """, batch)  # nosec B608
     connection.exec_driver_sql("UPDATE ingest.batch SET state = 'confirmed' WHERE id = %(id)s", batch)
+    return batch["receipt"]

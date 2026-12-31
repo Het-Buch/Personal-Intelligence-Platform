@@ -132,4 +132,8 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     keep(log, "app")
     # Without a setup of its own, uvicorn leaves the two lines above as they are.
-    uvicorn.run(app, host=LOCAL_HOST, port=API_PORT, proxy_headers=False, access_log=False, log_config=None)
+    try:
+        uvicorn.run(app, host=LOCAL_HOST, port=API_PORT, proxy_headers=False, access_log=False, log_config=None)
+    except SystemExit as error:
+        log.error("The app did not start: code %s. Another program may be using port %s.", error.code, API_PORT)
+        raise

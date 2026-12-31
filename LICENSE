@@ -1,14 +1,81 @@
-Copyright (c) 2026 Het-Buch. All rights reserved.
+Personal Intelligence Platform - Source-Available Licence
 
-This repository is public so that it can be read. No licence to use, run, copy,
-change, publish, distribute or sell any part of it is given. Ask the copyright
-holder for written permission first.
+Copyright (c) 2026 Het-Buch. All rights reserved, except for the permissions below.
 
-The GitHub Terms of Service let GitHub users view and fork public repositories
-on GitHub. This notice does not limit that.
 
-Third-party software that this project downloads or depends on is not covered by
-this notice. Each part keeps the licence of its own authors.
+1. In short
 
-The software is provided "as is", without warranty of any kind. The copyright
-holder is not liable for any claim, damage or other liability that comes from it.
+You are welcome to read this code, run it, learn from it and use it to judge the author's work. You may not sell it, publish it as your own, or offer it to others as a product or service. This summary is only a guide. The sections below are the licence.
+
+
+2. Words used here
+
+"Software" means the source code, database migrations, tests, scripts, configuration, text and every other file in this repository, in every branch and version, except the third-party material in section 7.
+
+"Owner" means the copyright holder named above. "You" means any person or organisation that receives or uses the Software.
+
+
+3. What You may do
+
+The Owner gives You a free, worldwide, non-exclusive and non-transferable permission to:
+
+(a) read, download and keep copies of the Software for Your own use;
+(b) install, run and test it on Your own devices;
+(c) change it for Your own private use;
+(d) study it and use it to learn or to teach, and quote short parts of it with a link to this repository;
+(e) evaluate it for hiring, placement, academic assessment or review of the author's work, also inside a company, college or other organisation;
+(f) fork it on GitHub, and send changes back to this repository.
+
+
+4. What needs written permission first
+
+You need the Owner's written permission before You:
+
+(a) sell, rent or license the Software or a changed version of it;
+(b) use it in a commercial product or service, or run it as a service for other people;
+(c) publish or distribute it, or a changed version of it, anywhere other than as a fork on GitHub that keeps this licence.
+
+
+5. What is never allowed
+
+You may not present the Software or any part of it as Your own work, and You may not remove or change its copyright notices or this licence. This also applies to assignments, portfolios and job applications.
+
+
+6. Name and design
+
+The name "Personal Intelligence Platform" and any logo, icon or screen design of the Owner are not part of the permission in section 3. You may use the name to refer to this project truthfully.
+
+
+7. Third-party material
+
+The Software depends on, or downloads, packages and programs made by others. Each one stays under the licence of its own authors. Nothing here limits the rights that those licences give You.
+
+
+8. Suggestions and contributions
+
+If You send a suggestion, an issue or code for the Software, You confirm that You have the right to send it, and You allow the Owner to use, change and publish it as part of the Software without payment. You keep the copyright in what You wrote.
+
+
+9. No advice
+
+The Software can show information about money, investments, insurance, loans and other subjects. It is not financial, investment, tax, legal or other professional advice, and it may be wrong, incomplete or out of date. You are responsible for the decisions that You make with it.
+
+
+10. No warranty
+
+The Software is provided "as is", without a warranty of any kind, express or implied. This includes warranties of merchantability, fitness for a particular purpose, accuracy, security and non-infringement.
+
+
+11. Limit of liability
+
+To the fullest extent that the law allows, the Owner is not liable for any claim, loss or damage that comes from the Software or its use. This includes loss of money, profit or data, and any direct, indirect, special or consequential damage.
+
+
+12. End of the permission
+
+The permission in section 3 ends if You break this licence. If You correct the breach within 30 days of learning about it, the permission returns. If it does not return, stop using the Software and delete Your copies. Sections 5 to 11 and 13 continue to apply.
+
+
+13. General
+
+This licence is governed by the laws of India. If a part of it is found invalid, the rest stays in force. The Owner may use another licence for later versions. A version that You already have keeps the licence that came with it. To ask for permission, contact the Owner through the GitHub account Het-Buch.

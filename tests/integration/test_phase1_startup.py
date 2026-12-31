@@ -169,7 +169,7 @@ def cluster(request, tmp_path):
             and key.upper() not in {"PIP_PHASE1_DB_PASSWORD", "PIP_PHASE1_MIGRATION_PASSWORD"}
         }
         base_env["PIP_PHASE1_DB_PORT"] = str(DB_PORT)
-        base_env["PIP_LOG_FOLDER"] = str(tmp_path / "logs")
+        base_env["PIP_LOCAL_FOLDER"] = str(tmp_path)
         admin_env = {**base_env, "PGPASSWORD": password}
         api_env = {**base_env, "PIP_PHASE1_DB_PASSWORD": api_password, "PIP_PHASE1_SIGN_IN_PASSWORD": sign_in_password,
                    "PIP_PHASE1_WORKER_PASSWORD": worker_password}
@@ -742,8 +742,11 @@ def test_identity_owner_scope(cluster):
         'policy."grant"': locked,
         "runtime.attempt": "dispatch_read lease_add lease_change lease_read recover_change",
         "runtime.audit_event": f"dispatch_add {add} scope_add",
-        "runtime.job": f"{locked} claim_change claim_read dispatch_add dispatch_read lease_change lease_read "
-                       "recover_change refresh_add refresh_cancel scope_read",
+        "runtime.delivery": "close_change close_read lease_add lease_change lease_read",
+        "runtime.job": f"{locked} claim_change claim_read dispatch_add dispatch_read lease_add lease_change lease_read "
+                       "recover_change refresh_add refresh_cancel scope_add scope_read",
+        "runtime.mutation_key": "scope_add scope_read",
+        "runtime.outbox": "close_change close_read lease_add lease_change lease_read",
         "runtime.schedule": "binder_read dispatch_change dispatch_read",
         "evidence.observation": "scope_add scope_read", "ingest.artifact": "",
         "ingest.batch": "scope_add scope_change scope_read", "ingest.preview_row": "scope_add scope_change scope_read",
@@ -769,8 +772,9 @@ def test_identity_owner_scope(cluster):
     def columns(table, names):
         return [f"{table}.{name}" for name in names.split()]
 
-    readers = [f"identity.scope_{name}" for name in ("job", "owner", "principal", "workspace")]
+    readers = [f"identity.scope_{name}" for name in ("authority", "job", "owner", "principal", "privacy", "workspace")]
     audit = columns("runtime.audit_event", "correlation_id id outcome reason_code target_token use_case")
+    queued = "id input input_revision kind occurrence_key period_key"
     lockable = ("identity.account", "identity.membership", "identity.session", "policy.control", 'policy."grant"',
                 "runtime.job")
     routines = [f"identity.{name}" for name in (
@@ -821,8 +825,9 @@ def test_identity_owner_scope(cluster):
             "runtime.job", "attempts lease_expires_at lease_proof_hash lease_token state"),
         ("pip_schedule_dispatcher", "USAGE"): ["identity", "runtime"],
         ("pip_schedule_dispatcher", "EXECUTE"): [
-            "identity.lock_passed_job", "identity.lock_schedule_authority", "runtime.dispatch_schedules",
-            "runtime.recover_jobs", "runtime.refresh_job"],
+            "identity.lock_passed_job", "identity.lock_schedule_authority", "identity.scope_principal",
+            "runtime.close_notices",
+            "runtime.dispatch_schedules", "runtime.recover_jobs", "runtime.refresh_job"],
         ("pip_schedule_dispatcher", "SELECT"): [
             *columns("runtime.schedule",
                      "due_at enabled grant_id id kind owner_id period_rule revision time_zone workspace_id"),
@@ -830,6 +835,8 @@ def test_identity_owner_scope(cluster):
                                     "occurrence_key owner_id period_key principal_id priority privacy_generation "
                                     "refresh_generation schedule_id state workspace_id"),
             *columns("runtime.attempt", "finished_at job_id lease_token owner_id workspace_id"),
+            *columns("runtime.outbox", "id owner_id state workspace_id"),
+            *columns("runtime.delivery", "outbox_id owner_id state workspace_id"),
         ],
         ("pip_schedule_dispatcher", "INSERT"): [
             *columns("runtime.job", "authority_generation due_at grant_id id input input_revision kind occurrence_key "
@@ -839,12 +846,13 @@ def test_identity_owner_scope(cluster):
                                             "target_token use_case workspace_id"),
         ],
         ("pip_schedule_dispatcher", "UPDATE"): [
-            "runtime.schedule.due_at", *columns("runtime.job", "lease_expires_at lease_proof_hash state"),
+            "runtime.schedule.due_at", "runtime.outbox.state", "runtime.delivery.state",
+            *columns("runtime.job", "lease_expires_at lease_proof_hash state"),
             *columns("runtime.attempt", "finished_at outcome reason_code")],
         ("pip_scope_binder", "USAGE"): ["identity", "policy", "runtime"],
         ("pip_api", "EXECUTE"): [*readers, "identity.bind_session"],
         ("pip_worker", "EXECUTE"): [*readers, "identity.bind_job", "identity.clear_old_scopes", "runtime.claim_job",
-                                    "runtime.dispatch_schedules", "runtime.recover_jobs", "runtime.refresh_job"],
+                                    "runtime.close_notices", "runtime.dispatch_schedules", "runtime.recover_jobs", "runtime.refresh_job"],
         ("pip_scope_binder", "EXECUTE"): [*readers, "identity.bind_job", "identity.bind_session",
                                           "identity.clear_old_scopes", "identity.job_may_run",
                                           "identity.lock_passed_job", "identity.lock_schedule_authority"],
@@ -853,26 +861,36 @@ def test_identity_owner_scope(cluster):
             *audit,
             *columns("ingest.batch", "domain input_hash parser_version rights_revision schema_version source_id"),
             *columns("ingest.receipt",
-                     "batch_id committed_count owner_id preview_revision selection_hash workspace_id"),
+                     "batch_id committed_count id job_id owner_id preview_revision selection_hash workspace_id"),
+            *columns("runtime.job", queued),
+            *columns("runtime.mutation_key", "client_key operation receipt_ref request_digest response_kind"),
             *columns("ingest.preview_row", "batch_id owner_id proposed reason revision row_no state workspace_id"),
             *columns("evidence.observation", "available_at content_hash effective_at id owner_id payload prior_id quality "
                      "revision rights_revision source_id source_item subject_key subject_kind workspace_id"),
         ],
         ("pip_api", "UPDATE"): [
             "ingest.source.id", "ingest.preview_row.receipt_id", *columns("ingest.batch", "preview_revision state")],
-        ("pip_worker", "INSERT"): [*audit, *columns("runtime.attempt", "job_id lease_token")],
+        ("pip_worker", "INSERT"): [
+            *audit, *columns("runtime.attempt", "job_id lease_token"), *columns("runtime.job", queued),
+            *columns("runtime.outbox", "consumer event_key id payload_ref purpose result_revision"),
+            *columns("runtime.delivery", "attempt_key attempt_no channel id outbox_id"),
+        ],
         ("pip_worker", "UPDATE"): [
             *columns("runtime.attempt", "finished_at outcome reason_code"),
-            *columns("runtime.job", "due_at lease_expires_at lease_proof_hash result state")],
+            *columns("runtime.job", "due_at lease_expires_at lease_proof_hash result state"),
+            *columns("runtime.delivery", "completed_at state"), "runtime.outbox.state"],
         ("pip_scope_binder", "INSERT"): ["identity.transaction_scope"],
         ("pip_api", "SELECT"): [
             "identity.owner_setting", "policy.control.revision", "policy.control.stopped", "evidence.observation", "ingest.batch", "ingest.preview_row", "ingest.receipt",
-            "ingest.source", *columns("runtime.job", "attempts created_at due_at id kind period_key state")],
+            "ingest.source", *columns("runtime.job", "attempts created_at due_at id kind period_key state"),
+            *columns("runtime.mutation_key", "client_key operation request_digest")],
         ("pip_worker", "SELECT"): [
             "identity.owner_setting",
             *columns("runtime.attempt", "finished_at job_id lease_token"),
             *columns("runtime.job", "attempts id input input_revision lease_expires_at lease_token period_key state"),
             "ingest.receipt.committed_count",
+            *columns("runtime.outbox", "expires_at id privacy_generation state"),
+            *columns("runtime.delivery", "attempt_key attempt_no id outbox_id state"),
         ],
         ("pip_scope_binder", "SELECT"): [
             "identity.transaction_scope",
