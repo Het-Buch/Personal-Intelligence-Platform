@@ -5,12 +5,14 @@ import json
 import subprocess
 import sys
 import time
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import event
 
 from app import runner
-from app.database import ROOT, WORKER_ROLE, create_database_engine
+from app.database import ROOT, SIGN_IN_ROLE, WORKER_ROLE, create_database_engine
+from app.identity_store import call_row
 from test_phase1_startup import DB_PORT, PATCHED_BIN, cluster, held, insert, run, uid, wait_for
 
 
@@ -55,14 +57,18 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
     numbers = iter(range(1000, 9000))
 
     def add_job(person=OWNER, home=HOME, receipt=None, **values):
-        """Queue a job, with a receipt that names it when a count is given."""
+        """Queue a job, with a receipt when a count is given."""
         number = next(numbers)
+        now = f"(SELECT {{}} FROM policy.control WHERE workspace_id = {home})"
         sql(insert("runtime.job", **{
             "id": uid(number), "owner_id": person, "workspace_id": home, "kind": "'import_summary'",
-            "occurrence_key": f"'{number}'", "period_key": "'x'", "principal_id": person, "authority_generation": 1,
-            "privacy_generation": 1, "input_revision": 1, "input": "'{}'", "due_at": "now()", **values}))
+            "occurrence_key": f"'{number}/1'", "period_key": "'x'", "principal_id": person,
+            "authority_generation": now.format("authority_generation"),
+            "privacy_generation": now.format("privacy_generation"), "input_revision": 1,
+            "input": "'{}'" if receipt is None else f"jsonb_build_object('receipt_id', {uid(number)})",
+            "due_at": "now()", **values}))
         if receipt is not None:
-            sql(insert("ingest.receipt", owner_id=person, workspace_id=home,
+            sql(insert("ingest.receipt", id=uid(number), owner_id=person, workspace_id=home,
                        batch_id=uid(51 if person == OWNER else 52), preview_revision=number,
                        selection_hash="sha256('x')", committed_count=receipt, job_id=uid(number)))
         return uid(number)
@@ -73,6 +79,17 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
             SELECT jsonb_build_array(state, attempts, result,
                 (SELECT COALESCE(jsonb_agg(outcome ORDER BY lease_token), '[]')
                 FROM runtime.attempt WHERE job_id = job.id)) FROM runtime.job WHERE id = {number}"""))
+
+    def remade(number):
+        """Return what job() tells of the job that replaced this one, or None."""
+        found = value(f"""
+            SELECT quote_literal(new.id) FROM runtime.job AS new JOIN runtime.job AS old
+            ON new.occurrence_key = regexp_replace(old.occurrence_key, '1$', '2') WHERE old.id = {number}""")
+        return found and job(found) or None
+
+    def switch(stop):
+        revision = int(value(f"SELECT revision FROM policy.control WHERE owner_id = {OWNER}"))
+        return call_row(sign_in, "set_automation", b"session", stop, revision, uuid4()).outcome
 
     def expire(number):
         force(f"UPDATE runtime.job SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = {number}")
@@ -86,10 +103,11 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
 
     monkeypatch.setenv("PIP_PHASE1_DB_PORT", str(DB_PORT))
     monkeypatch.setenv("PIP_PHASE1_WORKER_PASSWORD", api_env["PIP_PHASE1_WORKER_PASSWORD"])
-    engine = create_database_engine(WORKER_ROLE)
+    monkeypatch.setenv("PIP_PHASE1_SIGN_IN_PASSWORD", api_env["PIP_PHASE1_SIGN_IN_PASSWORD"])
+    engine, sign_in = create_database_engine(WORKER_ROLE), create_database_engine(SIGN_IN_ROLE)
     pool = ThreadPoolExecutor(2)
     try:
-        # Each job reads only the receipt that names it, for either owner, and runs once.
+        # Each job reads only the receipt that it names, for either owner, and runs once.
         mine, other = add_job(receipt=7), add_job(GUEST, GUEST_HOME, receipt=3)
         empty, strange = add_job(), add_job(kind="'unheard_of'")
         assert [runner.run_next(engine) for _ in range(5)] == [True] * 4 + [False]
@@ -219,25 +237,68 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         monkeypatch.setenv("PIP_PHASE1_DB_PORT", str(DB_PORT))
         monkeypatch.setenv("PIP_PHASE1_WORKER_PASSWORD", api_env["PIP_PHASE1_WORKER_PASSWORD"])
 
-        # A stop keeps waiting jobs out of the queue without using a try, and ends a running one.
-        running, other = add_job(), add_job(GUEST, GUEST_HOME)
+        # A stop waits for a publication that is under way. Then it keeps waiting jobs out of the queue without
+        # using a try, and ends a running one.
+        sql(insert("identity.session", id=uid(70), account_id=OWNER, membership_id=uid(21),
+                   token_hash="sha256('session')", auth_level=2, generation=1, password_verified_at="now()",
+                   code_verified_at="now()", seen_at="now()", expires_at="now() + interval '1 hour'"))
+        running, other = add_job(receipt=4), add_job(GUEST, GUEST_HOME)
         lease = runner.claim(engine)
         assert f"'{lease.job_id}'" == running
         lease.start()
         waiting = add_job()
-        force(f"UPDATE policy.control SET stopped = true WHERE owner_id = {OWNER}")
+        with lease.bound():
+            stopping = pool.submit(switch, True)
+            wait_for(sql, "wait_event_type = 'Lock' AND usename = 'pip_sign_in'", 40)
+        assert stopping.result(20) == "done"
         lost(lambda: finish(lease))
         assert runner.run_next(engine) and job(other)[0] == "done"  # The other owner's work goes on.
+        runner.sweep(engine)
         assert not runner.run_next(engine) and job(waiting)[:2] == ["queued", 0]
+
+        # After a restart the earlier lease is still live, but its authority has passed. Both jobs are made again once.
+        assert switch(False) == "done"
+        for action in (lease.renew, lambda: finish(lease)):
+            lost(action)
+        assert not runner.run_next(engine)
+        runner.sweep(engine)
+        assert job(waiting)[0] == "cancelled" and remade(waiting)[:2] == ["queued", 0]
+        assert job(running)[0] == "running" and remade(running) is None
         expire(running)
         runner.sweep(engine)
-        force(f"UPDATE policy.control SET stopped = false WHERE owner_id = {OWNER}")
+        assert job(running) == ["cancelled", 1, None, ["lost"]]
         assert [runner.run_next(engine) for _ in range(3)] == [True, True, False]
-        # Work of a passed authority, of a disabled person or of a privacy change is never claimed.
-        old = [add_job(authority_generation=2), add_job(privacy_generation=2)]
-        force(f"UPDATE identity.account SET state = 'disabled' WHERE id = {GUEST}")
-        old.append(add_job(GUEST, GUEST_HOME))
-        assert not runner.run_next(engine) and [job(one)[:2] for one in old] == [["queued", 0]] * 3
+        assert remade(waiting)[0] == "done"
+        assert remade(running) == ["done", 1, {"receipts": 1, "committed": 4}, ["done"]]
+
+        # Work of a passed authority is never claimed. It is made again only for a live person or grant, and never
+        # after a privacy change.
+        private = add_job()
+        force(f"UPDATE policy.control SET privacy_generation = privacy_generation + 1 WHERE owner_id = {OWNER}")
+        ended_grant = uid(6)
+        sql(insert('policy."grant"', id=ended_grant, owner_id=OWNER, workspace_id=HOME, service_key="'job_runner'",
+                   purpose="'import_summary'", target_kind="'identity.workspace'", target_ref=HOME, revision=2,
+                   valid_from="now()"))
+        live = add_job(principal_id="NULL", grant_id=GRANT, priority=3)
+        ended = add_job(principal_id="NULL", grant_id=ended_grant)
+        gone = add_job(GUEST, GUEST_HOME)
+        force(f"UPDATE policy.\"grant\" SET revoked_at = now() WHERE id = {ended_grant}; "
+              f"UPDATE identity.account SET state = 'disabled' WHERE id = {GUEST}; "
+              "UPDATE policy.control SET authority_generation = authority_generation + 1")
+        assert not runner.run_next(engine)
+        list(pool.map(lambda _: runner.sweep(engine), range(2)))
+        runner.sweep(engine)
+        assert [job(one)[0] for one in (private, live, ended, gone)] == ["cancelled"] * 4
+        assert [remade(one) for one in (private, ended, gone)] == [None] * 3
+        assert remade(live) == ["queued", 0, None, []]
+        assert value(f"SELECT count(*) FROM runtime.job AS new JOIN runtime.job AS old ON old.id = {live} "
+                     "AND (new.priority, new.due_at, new.grant_id) = (old.priority, old.due_at, old.grant_id)") == "2"
+        assert runner.run_next(engine) and not runner.run_next(engine) and remade(live)[0] == "done"
+        assert value("SELECT count(*), bool_and(refresh_generation = 2) FROM runtime.job "
+                     "WHERE occurrence_key !~ '/1$'") == "4|t"  # The fourth is below.
+        assert job(future)[0] == remade(future)[0] == "cancelled"  # Made again after the stop, not after the other.
+        assert value("SELECT string_agg(use_case, ' ' ORDER BY occurred_at) FROM runtime.audit_event "
+                     "WHERE use_case LIKE 'automation.%'") == "automation.stop automation.restart"
 
         # A schedule that slept for three days makes one job for the newest day, and asking again makes none.
         schedule = uid(60)
@@ -250,14 +311,20 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         for blocked, back in (
             (f"UPDATE policy.control SET stopped = true WHERE owner_id = {OWNER}",
              f"UPDATE policy.control SET stopped = false WHERE owner_id = {OWNER}"),
-            ('UPDATE policy."grant" SET revoked_at = now()', 'UPDATE policy."grant" SET revoked_at = NULL'),
-            ("UPDATE policy.\"grant\" SET purpose = 'other'", "UPDATE policy.\"grant\" SET purpose = 'import_summary'"),
+            (f'UPDATE policy."grant" SET revoked_at = now() WHERE id = {GRANT}',
+             f'UPDATE policy."grant" SET revoked_at = NULL WHERE id = {GRANT}'),
+            (f"UPDATE policy.\"grant\" SET purpose = 'other' WHERE id = {GRANT}",
+             f"UPDATE policy.\"grant\" SET purpose = 'import_summary' WHERE id = {GRANT}"),
         ):
             force(blocked)
             runner.sweep(engine)
             assert (value(made), value(ready)) == ("0", "t"), blocked
             force(back)
+        # A routine that fails does not hold up the one after it.
+        sql("REVOKE EXECUTE ON FUNCTION runtime.recover_jobs() FROM pip_worker")
         list(pool.map(lambda _: runner.sweep(engine), range(2)))
+        sql("GRANT EXECUTE ON FUNCTION runtime.recover_jobs() TO pip_worker")
+        assert "runtime.recover_jobs() failed: InsufficientPrivilege" in caplog.text
         assert (value(made), value(ready)) == ("1", "f")
         assert value(f"SELECT period_key = (now() AT TIME ZONE 'Asia/Kolkata')::date::text, principal_id IS NULL "
                      f"FROM runtime.job WHERE schedule_id = {schedule}") == "t|t"
@@ -306,3 +373,4 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
     finally:
         pool.shutdown()
         engine.dispose()
+        sign_in.dispose()

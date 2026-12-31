@@ -345,6 +345,75 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
                          "WHERE actor_kind = 'account' GROUP BY use_case ORDER BY use_case").stdout.split()
             assert events == ["identity.sign_in|2|2", "identity.sign_out|1|1"]
 
+            # Automation starts stopped. Starting it needs the current setting and both proofs of the last five
+            # minutes. A stop needs neither, and it ends the authority of earlier work.
+            def change(browser, stopped, tag=None):
+                answer = browser.send("PATCH", "/controls/automation", {"stopped": stopped}, If_Match=tag)
+                return answer.status, (answer.error or {}).get("code") or answer.result["stopped"]
+
+            def tag_of(browser):
+                answer = browser.send("GET", "/controls/automation")
+                assert answer.headers["ETag"] == f'"{answer.result["revision"]}"'
+                return answer.headers["ETag"]
+
+            def switch(place=home):
+                return sql("SELECT stopped, kill_generation, authority_generation, revision FROM policy.control "
+                           f"WHERE workspace_id = '{place}'").stdout.strip()
+
+            fresh()
+            assert Browser().send("GET", "/controls/automation").status == 401
+            browser, visitor = signed_in(), signed_in(guest)
+            assert switch() == switch(guest_home) == "t|1|1|1"
+            tag = tag_of(browser)
+            assert change(browser, False) == (428, "tag_needed")
+            assert change(browser, False, '"9"') == change(browser, False, "x") == (412, "setting_changed")
+            token, browser.token = browser.token, visitor.token
+            assert change(browser, False, tag) == (403, "page_expired")
+            browser.token = token
+            together = [Browser(), Browser()]
+            for one in together:
+                one.cookies, one.token = dict(browser.cookies), browser.token
+            assert sorted(pool.map(lambda one: change(one, False, tag), together), key=str) == [
+                (200, False), (412, "setting_changed")]
+            assert switch() == "f|1|1|2" and change(browser, False, tag_of(browser)) == (200, False)
+            assert switch() == "f|1|1|2"
+            for _ in range(2):  # A second stop changes nothing.
+                assert change(browser, True) == (200, True) and switch() == "t|2|2|3"
+            assert switch(guest_home) == "t|1|1|1"
+
+            # Either proof can be too old, or later than a clock that was set back. The same page then signs in again.
+            tag = tag_of(browser)
+
+            def proved(password, code):
+                """Move the proofs of every session by these seconds. The session starts at the code, as always."""
+                force(f"UPDATE identity.session SET expires_at = now() + interval '10 hours', "
+                      f"password_verified_at = now() + interval '{password} seconds', "
+                      f"code_verified_at = now() + interval '{code} seconds', "
+                      f"created_at = now() + interval '{code} seconds'")
+
+            for moved in ((-301, -2), (-301, -301), (-2, 60)):
+                proved(*moved)
+                token = browser.token
+                assert change(browser, False, tag) == (403, "proof_needed") and browser.token != token
+                browser.cookies.pop(PRE_SESSION)
+                browser.token = token
+            proved(-3600, -3600)
+            assert change(browser, True) == (200, True) and switch() == "t|2|2|3"
+            assert change(browser, False, tag) == (403, "proof_needed")
+            force("UPDATE identity.factor SET last_step = 0 WHERE kind = 'totp'")
+            assert login(browser).status == 200 and verify(browser, code(owner)).status == 200
+            assert count("identity.session", "prior_id IS NOT NULL") == 1
+            assert change(browser, False, tag) == (200, False) and switch() == "f|2|2|4"
+
+            # A wrong clock keeps automation from starting, but not from stopping. An ended session does neither.
+            force("UPDATE identity.factor SET last_step = 99999999999 WHERE kind = 'totp'")
+            assert change(browser, True) == (200, True)
+            assert change(browser, False, tag_of(browser)) == (503, "clock_wrong") and switch() == "t|3|3|5"
+            force("UPDATE identity.factor SET last_step = 0 WHERE kind = 'totp'")
+            force("UPDATE identity.session SET seen_at = now() - interval '30 minutes'")
+            assert change(browser, False, '"5"') == (401, "sign_in_needed") == change(browser, True)
+            assert switch() == "t|3|3|5"
+
             # Use moves the idle limit, but never brings back a session that has passed it.
             fresh()
             browser = signed_in()

@@ -16,6 +16,7 @@ from app.database import WORKER_ROLE, create_database_engine
 MAX_ATTEMPTS = 3
 RENEW_SECONDS = 20
 LOOK_SECONDS = 10
+MAX_REFRESHED = 50  # In one sweep. The rest wait for the next one, so that the queue is not held up.
 log = logging.getLogger("pip.runner")
 
 
@@ -77,7 +78,7 @@ class Lease:
 
 
 def import_summary(lease: Lease, job: dict) -> str:
-    """Return the counts of the import receipt that names this job, as JSON text made by the database."""
+    """Return the counts of the import receipt that this job names, as JSON text made by the database."""
     with lease.bound() as connection:
         return connection.exec_driver_sql("""
             SELECT jsonb_build_object('receipts', count(*), 'committed', COALESCE(sum(committed_count), 0))::text
@@ -96,11 +97,21 @@ def claim(engine) -> Lease | None:
 
 
 def sweep(engine) -> None:
-    """Return lost jobs to the queue, make the jobs that are due and remove old scopes."""
-    for routine in ("runtime.recover_jobs()", "runtime.dispatch_schedules()", "identity.clear_old_scopes()"):
-        with engine.begin() as connection:
-            connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
-            connection.exec_driver_sql(f"SELECT {routine}")  # nosec B608
+    """Return lost jobs to the queue, remake jobs of a passed authority, make due jobs and remove old scopes.
+
+    One routine that fails does not hold up the others or the queue.
+    """
+    for routine in ("runtime.recover_jobs()", "runtime.refresh_job()", "runtime.dispatch_schedules()",
+                    "identity.clear_old_scopes()"):
+        try:
+            for _ in range(MAX_REFRESHED):
+                with engine.begin() as connection:
+                    connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+                    more = connection.exec_driver_sql(f"SELECT {routine}").scalar_one()  # nosec B608
+                if more is not True:  # Only refresh_job says this. It takes one job for each transaction.
+                    break
+        except DBAPIError as error:
+            log.error("%s failed: %s.", routine, type(error.orig).__name__)
 
 
 def work(lease: Lease) -> None:

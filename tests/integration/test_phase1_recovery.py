@@ -396,6 +396,7 @@ def test_recovery_and_account_state(cluster, monkeypatch, tmp_path, capsys):
         assert everything() == before
         assert command("disable", answers=["Owner.One@gmail.com", "yes"]) == (0, "The account is disabled.\n", "")
         assert not session_works(session) and generations() == "5 5"
+        assert value("string_agg(kill_generation::text, ' ' ORDER BY stopped) FROM policy.control") == "1 2"
         made_while_disabled = new_job(), new_job(service=True)
         assert not any(job_works(one) for one in (job, service_job, *made_while_disabled))
         assert call_row(sign_in_engine, "sign_in_account", login) is None

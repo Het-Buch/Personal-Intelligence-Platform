@@ -9,8 +9,9 @@ import re
 import secrets
 from threading import Lock
 import time
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import DBAPIError, NoResultFound
@@ -152,6 +153,10 @@ class Login(Body):
     password: str = Field(max_length=4096)
 
 
+class Automation(Body):
+    stopped: bool
+
+
 class Code(Body):
     challenge: str = Field(max_length=64)
     code: str = Field(max_length=16)
@@ -172,6 +177,15 @@ def _counted(engine, login: str, request: Request):
     return attempt
 
 
+def _offer_sign_in(request: Request, refusal: Refused) -> JSONResponse:
+    """Refuse the request and give the page what it needs to sign in."""
+    value = _cookie(request, PRE_SESSION) or secrets.token_urlsafe(32)
+    response = refusal.answer(request)
+    _set_cookie(response, PRE_SESSION, value)
+    response.headers[TOKEN_HEADER] = _page_token(PRE_SESSION, value)
+    return response
+
+
 @router.get("/session")
 def read_session(request: Request):
     """Return the open session. Without one, prepare the page to sign in."""
@@ -181,11 +195,7 @@ def read_session(request: Request):
     except Refused as refusal:
         if refusal.status != 401:
             raise
-        value = _cookie(request, PRE_SESSION) or secrets.token_urlsafe(32)
-        response = refusal.answer(request)
-        _set_cookie(response, PRE_SESSION, value)
-        response.headers[TOKEN_HEADER] = _page_token(PRE_SESSION, value)
-        return response
+        return _offer_sign_in(request, refusal)
     response = result_answer(request, {"workspace_id": str(workspace)})
     response.headers[TOKEN_HEADER] = _page_token(SESSION, _cookie(request, SESSION))
     return response
@@ -249,3 +259,41 @@ def logout(request: Request, session: bytes = Depends(with_page_token(SESSION)))
     response = Response(status_code=204)
     _drop_cookie(response, SESSION)
     return response
+
+
+def _automation(request: Request, stopped: bool, revision: int) -> JSONResponse:
+    return result_answer(request, {"stopped": stopped, "revision": revision}, headers={"ETag": f'"{revision}"'})
+
+
+@router.get("/controls/automation")
+def read_automation(request: Request):
+    with owner_scope(request) as connection:
+        switch = connection.exec_driver_sql("SELECT stopped, revision FROM policy.control").one()
+    return _automation(request, switch.stopped, switch.revision)
+
+
+@router.patch("/controls/automation")
+def set_automation(body: Automation, request: Request, session: bytes = Depends(with_page_token(SESSION)),
+                   if_match: Annotated[str | None, Header()] = None):
+    """Stop automation at once, or start it again with fresh proof. Work of before a stop never publishes."""
+    count_use(session, REQUESTS_A_MINUTE)
+    engine, seen = request.app.state.sign_in_engine, None
+    if not body.stopped:
+        if if_match is None:
+            raise Refused(428, "tag_needed", "Say which setting this change is for.")
+        tag = re.fullmatch('"([0-9]{1,18})"', if_match)
+        seen = tag and int(tag[1])
+        engine = _sign_in_engine(request)
+    call(engine, "touch_session", session)
+    try:
+        answer = call_row(engine, "set_automation", session, body.stopped, seen, request.state.request_id)
+    except DBAPIError as error:
+        if not _refused_by_database(error):
+            raise
+        raise _sign_in_needed() from None
+    if answer.outcome == "old_proof":
+        # Signing in again replaces this session with one that has fresh proof.
+        return _offer_sign_in(request, Refused(403, "proof_needed", "Enter your password and a new code first."))
+    if answer.outcome == "changed":
+        raise Refused(412, "setting_changed", "This setting has changed. Load it again.", retryable=True)
+    return _automation(request, body.stopped, answer.current_revision)
