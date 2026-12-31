@@ -5,8 +5,10 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import http.client
+import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -20,6 +22,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app import credentials, secret_store, setup
 from app.database import DatabasePolicyError, FIXED_ROLES, SETUP_ROLE, create_database_engine
+from app.sign_in import SESSION
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -166,6 +169,7 @@ def cluster(request, tmp_path):
             and key.upper() not in {"PIP_PHASE1_DB_PASSWORD", "PIP_PHASE1_MIGRATION_PASSWORD"}
         }
         base_env["PIP_PHASE1_DB_PORT"] = str(DB_PORT)
+        base_env["PIP_LOG_FOLDER"] = str(tmp_path / "logs")
         admin_env = {**base_env, "PGPASSWORD": password}
         api_env = {**base_env, "PIP_PHASE1_DB_PASSWORD": api_password, "PIP_PHASE1_SIGN_IN_PASSWORD": sign_in_password,
                    "PIP_PHASE1_WORKER_PASSWORD": worker_password}
@@ -329,6 +333,16 @@ def test_health_refuses_requests_after_postgres_stops(cluster, tmp_path):
         run(PATCHED_BIN / "pg_ctl.exe", "stop", "-D", tmp_path / "data", "-m", "immediate", "-w")
         assert_port_closed(DB_PORT)
         assert health() == (503, b'{"status":"unavailable"}')
+        # The running program names the request, the error and its own line in its file, and not what was sent.
+        sent = "x" * 43
+        asking = http.client.HTTPConnection("127.0.0.1", API_PORT, timeout=40)
+        asking.request("GET", "/v1/session", headers={"Cookie": f"{SESSION}={sent}"})
+        answer = asking.getresponse()
+        number = json.loads(answer.read())["request_id"]
+        asking.close()
+        kept = (tmp_path / "logs" / "app.log").read_text(encoding="utf-8")
+        assert answer.status == 503 and sent not in kept
+        assert re.search(rf"Request {number} failed: \w+ at app/\w+[.]py:\d+[.]", kept), kept
 
 
 @pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
@@ -825,7 +839,7 @@ def test_identity_owner_scope(cluster):
                                             "target_token use_case workspace_id"),
         ],
         ("pip_schedule_dispatcher", "UPDATE"): [
-            "runtime.schedule.due_at", *columns("runtime.job", "due_at lease_expires_at lease_proof_hash state"),
+            "runtime.schedule.due_at", *columns("runtime.job", "lease_expires_at lease_proof_hash state"),
             *columns("runtime.attempt", "finished_at outcome reason_code")],
         ("pip_scope_binder", "USAGE"): ["identity", "policy", "runtime"],
         ("pip_api", "EXECUTE"): [*readers, "identity.bind_session"],

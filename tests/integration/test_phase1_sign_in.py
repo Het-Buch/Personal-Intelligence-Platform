@@ -517,7 +517,7 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
                 broken.setattr(credentials, "verify_password", lambda stored, typed: int(typed))
                 answer = login(browser)
             assert (answer.status, answer.error["code"]) == (500, "failed") and owner.password not in answer.text
-            assert "ValueError" in caplog.text and "test_phase1_sign_in.py" in caplog.text
+            assert "ValueError at app/sign_in.py:" in caplog.text
             with monkeypatch.context() as broken:
                 broken.setenv("PIP_PHASE1_SIGN_IN_PASSWORD", "wrong")
                 working, app.state.sign_in_engine = app.state.sign_in_engine, create_database_engine(SIGN_IN_ROLE)

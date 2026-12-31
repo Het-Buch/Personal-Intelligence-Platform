@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event
 
-from app import runner
+from app import error_log, runner
 from app.database import ROOT, SIGN_IN_ROLE, WORKER_ROLE, create_database_engine
 from app.identity_store import call_row
 from test_phase1_startup import DB_PORT, PATCHED_BIN, cluster, held, insert, run, uid, wait_for
@@ -22,7 +22,7 @@ ENCODED = "'$argon2id$v=19$m=65536,t=3,p=4$" + "A" * 22 + "$" + "A" * 43 + "'"
 
 
 @pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
-def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
+def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
     _, api_env, migration_env, client, admin_env = cluster
     run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env)
 
@@ -229,7 +229,13 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         wrong = add_job()
         caplog.clear()
         assert runner.run_next(engine) and job(wrong) == ["failed", 1, None, ["failed"]]
-        assert "ValueError" in caplog.text and "private" not in caplog.text
+        assert "ValueError at app/runner.py:" in caplog.text and "private" not in caplog.text
+        # A log that cannot be written changes nothing for the job.
+        (tmp_path / "taken").write_text("")
+        monkeypatch.setattr(error_log, "FOLDER", tmp_path / "taken")
+        file, wrong = error_log.keep(runner.log, "runner"), add_job()
+        assert runner.run_next(engine) and job(wrong) == ["failed", 1, None, ["failed"]]
+        runner.log.removeHandler(file)
 
         # A long job keeps its lease while it works.
         def long(lease, job):
@@ -368,29 +374,44 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         assert value(made) == "1" and runner.run_next(engine) and not runner.run_next(engine)
         assert value(f"SELECT state FROM runtime.job WHERE schedule_id = {schedule}") == "done"
 
-        # A queue that never empties does not hold up lost jobs and schedules for more than a minute.
-        lapsed = add_job()
-        runner.claim(engine)
-        for _ in range(3):
-            add_job()
-        seen, clock, stop = [], [0], Event()
+        # A lost job runs again within two minutes of the end of its lease, whether the runner is idle or busy. The clock
+        # is made up. The lease ends just after a sweep, and the second job crosses the time of the next one.
+        for lengths in ([], [29.9, 80, 1, 1, 1, 1]):
+            lapsed = add_job()
+            runner.claim(engine)
+            for _ in lengths:
+                add_job()
+            left, again = iter(lengths), []
 
-        def busy(lease, job_input):
-            if not seen:
-                expire(lapsed)
-                force(f"UPDATE runtime.schedule SET due_at = now() WHERE id = {schedule}")
-            seen.append((job(lapsed)[0], value(ready)))
-            clock[0] += runner.SWEEP_SECONDS
-            if len(seen) == 3:
-                stop.set()
-            return "{}"
+            def lose():
+                if job(lapsed)[0] == "running" and stop.now == 0:
+                    expire(lapsed)
+                    force(f"UPDATE runtime.schedule SET due_at = now() WHERE id = {schedule}")
 
-        with monkeypatch.context() as patch:
-            patch.setitem(runner.KINDS, "import_summary", busy)
-            patch.setattr(runner, "monotonic", lambda: clock[0])
-            runner.run(engine, stop)
-        assert seen == [("running", "t"), ("retry_wait", "f"), ("retry_wait", "f")]
-        assert runner.run_next(engine) and not runner.run_next(engine) and job(lapsed)[0] == "done"
+            class Clock(Event):
+                now = 0
+
+                def wait(self, seconds):
+                    lose()
+                    self.now += seconds
+
+            def busy(lease, job_input):
+                if f"'{lease.job_id}'" == lapsed:
+                    again.append((stop.now, value(ready)))
+                    stop.set()
+                else:
+                    lose()
+                    stop.now += next(left)
+                return "{}"
+
+            stop = Clock()
+            with monkeypatch.context() as patch:
+                patch.setitem(runner.KINDS, "import_summary", busy)
+                patch.setattr(runner, "monotonic", lambda: stop.now)
+                runner.run(engine, stop)
+            assert again == [(109.9 if lengths else 30, "f")] and job(lapsed)[:2] == ["done", 2]
+            while runner.run_next(engine):
+                pass
 
         # The real program is killed while it works. Started again, it finishes the job once.
         def start():
@@ -403,7 +424,7 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
                 assert time.monotonic() < deadline, job(number)
                 time.sleep(0.3)
 
-        killed = add_job(receipt=5)
+        killed, kept = add_job(receipt=5), tmp_path / "logs" / "runner.log"
         with held(client, admin_env, sql, "LOCK TABLE ingest.receipt IN ACCESS EXCLUSIVE MODE"):
             process = start()
             try:
@@ -416,6 +437,10 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         process = start()
         try:
             until(killed, "done")
+            deadline = time.monotonic() + 10
+            while f"Job {killed[1:-1]} import_summary: done." not in kept.read_text(encoding="utf-8"):
+                assert time.monotonic() < deadline
+                time.sleep(0.2)
         finally:
             process.kill()
             process.wait()

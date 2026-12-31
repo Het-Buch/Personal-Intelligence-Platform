@@ -11,6 +11,7 @@ import uvicorn
 
 from app import file_import, sign_in
 from app.database import DatabasePolicyError, LOCAL_HOST, SIGN_IN_ROLE, create_database_engine, driver_summary
+from app.error_log import keep, trace
 from app.price_file import MAX_BYTES
 from app.sign_in import Refused
 
@@ -35,18 +36,20 @@ def probe_database(engine):
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    engine, sign_in_engine = create_database_engine(), create_database_engine(SIGN_IN_ROLE)
     try:
+        engine, sign_in_engine = create_database_engine(), create_database_engine(SIGN_IN_ROLE)
         for one in (engine, sign_in_engine):
             probe_database(one)
-        log.info("Synthetic database checked. %s.", driver_summary())
-        application.state.database_engine = engine
-        application.state.sign_in_engine = sign_in_engine
+    except Exception as error:
+        log.error("The app cannot start: %s.", trace(error))
+        raise
+    log.info("Synthetic database checked. %s.", driver_summary())
+    application.state.database_engine = engine
+    application.state.sign_in_engine = sign_in_engine
+    try:
         yield
     finally:
         application.state.database_engine = application.state.sign_in_engine = None
-        engine.dispose()
-        sign_in_engine.dispose()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -76,14 +79,7 @@ def _refusal(request: Request) -> Refused | None:
 
 
 def _failure(request: Request, error: Exception) -> Refused:
-    """Log where it failed. The text of an error can hold a private value, so it is left out."""
-    place = error.__traceback__
-    while place.tb_next:
-        place = place.tb_next
-    cause = getattr(error, "orig", None) or error  # The driver's own error tells a timeout from a refusal.
-    state = getattr(cause, "sqlstate", None)
-    log.error("Request %s failed: %s %s at %s:%s", request.state.request_id, type(cause).__name__, state,
-              place.tb_frame.f_code.co_filename, place.tb_lineno)
+    log.error("Request %s failed: %s.", request.state.request_id, trace(error))
     if isinstance(error, (DBAPIError, DatabasePolicyError)):
         return Refused(503, "unavailable", "The app cannot reach its records now.", retryable=True)
     return Refused(500, "failed", "Something went wrong.")
@@ -133,4 +129,7 @@ def health(request: Request):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=LOCAL_HOST, port=API_PORT, proxy_headers=False, access_log=False)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    keep(log, "app")
+    # Without a setup of its own, uvicorn leaves the two lines above as they are.
+    uvicorn.run(app, host=LOCAL_HOST, port=API_PORT, proxy_headers=False, access_log=False, log_config=None)

@@ -12,12 +12,13 @@ from time import monotonic
 from sqlalchemy.exc import DBAPIError
 
 from app.database import WORKER_ROLE, create_database_engine
+from app.error_log import keep, trace
 
 
 MAX_ATTEMPTS = 3
 RENEW_SECONDS = 20
 LOOK_SECONDS = 10
-SWEEP_SECONDS = 60
+SWEEP_SECONDS = 30
 MAX_REFRESHED = 50  # In one sweep. The rest wait for the next one, so that the queue is not held up.
 log = logging.getLogger("pip.runner")
 
@@ -120,24 +121,24 @@ def sweep(engine) -> None:
                 if more is not True:  # Only refresh_job says this. It takes one job for each transaction.
                     break
         except DBAPIError as error:
-            log.error("%s failed: %s.", routine, type(error.orig).__name__)
+            log.error("%s failed: %s.", routine, trace(error))
 
 
 def work(lease: Lease) -> None:
     """Run a claimed job to its outcome. A renewal runs beside it until the outcome is written."""
     finished = Event()
 
-    def keep():
+    def renew():
         while not finished.wait(RENEW_SECONDS):
             try:
                 lease.renew()
             except LeaseLost:
                 return
-            except DBAPIError:
-                log.warning("Job %s could not renew its lease.", lease.job_id)
+            except DBAPIError as error:
+                log.warning("Job %s could not renew its lease: %s.", lease.job_id, trace(error))
 
     job = lease.start()
-    renewal = Thread(target=keep, daemon=True)
+    renewal = Thread(target=renew, daemon=True)
     renewal.start()
     try:
         try:
@@ -145,7 +146,8 @@ def work(lease: Lease) -> None:
                 outcome = "failed", "failed", "unknown_kind"
             else:
                 outcome = "done", "done", None, KINDS[lease.kind](lease, job)
-        except DBAPIError:
+        except DBAPIError as error:
+            log.error("Job %s failed: %s.", lease.job_id, trace(error))
             # Every kind here only reads before its outcome, so the whole job is safe to repeat.
             if job["attempts"] < MAX_ATTEMPTS:
                 delay = random.uniform(0, 2 ** (job["attempts"] - 1))  # nosec B311
@@ -157,8 +159,7 @@ def work(lease: Lease) -> None:
         except CannotRun as refusal:
             outcome = "failed", "failed", str(refusal)
         except Exception as error:
-            # The text of an error can hold private values, so only its class is logged.
-            log.error("Job %s failed: %s.", lease.job_id, type(error).__name__)
+            log.error("Job %s failed: %s.", lease.job_id, trace(error))
             outcome = "failed", "failed", "program"
         finished.set()
         lease.finish(*outcome)
@@ -182,7 +183,8 @@ def run_next(engine) -> bool:
 
 def run(engine, stop: Event) -> None:
     """Work until told to stop. A job that has started is finished first."""
-    # ponytail: a job that takes longer than a minute holds the next sweep up. Sweep in a second thread when one does.
+    # ponytail: one runner does one job at a time, so a sweep and a lost job wait for the job that is running. The two
+    # minutes for a lost job hold while jobs take less than about 80 seconds. Then start a second runner.
     due = monotonic()
     while not stop.is_set():
         try:
@@ -192,7 +194,7 @@ def run(engine, stop: Event) -> None:
             if not stop.is_set() and run_next(engine):
                 continue
         except DBAPIError as error:
-            log.error("The runner cannot reach its records: %s.", type(error.orig).__name__)
+            log.error("The runner cannot reach its records: %s.", trace(error))
         stop.wait(LOOK_SECONDS)
 
 
@@ -202,11 +204,12 @@ def main() -> None:
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: stop.set())
-    engine = create_database_engine(WORKER_ROLE)
+    keep(log, "runner")
     try:
-        run(engine, stop)
-    finally:
-        engine.dispose()
+        run(create_database_engine(WORKER_ROLE), stop)
+    except Exception as error:
+        log.error("The runner stopped: %s.", trace(error))
+        raise
 
 
 if __name__ == "__main__":
