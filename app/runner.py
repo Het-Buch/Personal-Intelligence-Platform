@@ -7,6 +7,7 @@ import random
 import secrets
 import signal
 from threading import Event, Thread
+from time import monotonic
 
 from sqlalchemy.exc import DBAPIError
 
@@ -16,12 +17,17 @@ from app.database import WORKER_ROLE, create_database_engine
 MAX_ATTEMPTS = 3
 RENEW_SECONDS = 20
 LOOK_SECONDS = 10
+SWEEP_SECONDS = 60
 MAX_REFRESHED = 50  # In one sweep. The rest wait for the next one, so that the queue is not held up.
 log = logging.getLogger("pip.runner")
 
 
 class LeaseLost(Exception):
     """Another worker may have the job now, or its authority has ended. Nothing was kept."""
+
+
+class CannotRun(Exception):
+    """This job can never succeed. The reason is a fixed code without private values."""
 
 
 class Lease:
@@ -80,10 +86,13 @@ class Lease:
 def import_summary(lease: Lease, job: dict) -> str:
     """Return the counts of the import receipt that this job names, as JSON text made by the database."""
     with lease.bound() as connection:
-        return connection.exec_driver_sql("""
-            SELECT jsonb_build_object('receipts', count(*), 'committed', COALESCE(sum(committed_count), 0))::text
-            FROM ingest.receipt
-        """).scalar_one()
+        # The database shows this job one receipt at most: the one that it names, in its own workspace.
+        counts = connection.exec_driver_sql(
+            "SELECT jsonb_build_object('receipts', 1, 'committed', committed_count)::text FROM ingest.receipt"
+        ).scalar_one_or_none()
+    if counts is None:
+        raise CannotRun("no_receipt")
+    return counts
 
 
 KINDS = {"import_summary": import_summary}
@@ -145,6 +154,8 @@ def work(lease: Lease) -> None:
                 outcome = "failed", "failed", "database"
         except LeaseLost:
             raise
+        except CannotRun as refusal:
+            outcome = "failed", "failed", str(refusal)
         except Exception as error:
             # The text of an error can hold private values, so only its class is logged.
             log.error("Job %s failed: %s.", lease.job_id, type(error).__name__)
@@ -171,11 +182,15 @@ def run_next(engine) -> bool:
 
 def run(engine, stop: Event) -> None:
     """Work until told to stop. A job that has started is finished first."""
+    # ponytail: a job that takes longer than a minute holds the next sweep up. Sweep in a second thread when one does.
+    due = monotonic()
     while not stop.is_set():
         try:
-            sweep(engine)
-            while not stop.is_set() and run_next(engine):
-                pass
+            if monotonic() >= due:
+                due = monotonic() + SWEEP_SECONDS
+                sweep(engine)
+            if not stop.is_set() and run_next(engine):
+                continue
         except DBAPIError as error:
             log.error("The runner cannot reach its records: %s.", type(error.orig).__name__)
         stop.wait(LOOK_SECONDS)

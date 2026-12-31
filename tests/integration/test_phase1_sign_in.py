@@ -489,6 +489,13 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
             assert [one.status for one in answers] == [200, 200, 200, 429]
             assert answers[-1].headers["Retry-After"] == "60"
             assert calm.send("GET", "/session").status == 200
+            # A stop still works then, but only for this session and its own page.
+            assert change(busy, False, '"1"')[0] == 429 and change(busy, True) == (200, True)
+            token, busy.token = busy.token, calm.token
+            assert change(busy, True) == (403, "page_expired")
+            busy.token = token
+            force("UPDATE identity.session SET revoked_at = now()")
+            assert change(busy, True) == (401, "sign_in_needed")
             monkeypatch.setattr(sign_in, "time", time)
             monkeypatch.setattr(sign_in, "REQUESTS_A_MINUTE", 60)
 

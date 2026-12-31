@@ -202,7 +202,8 @@ def cluster(request, tmp_path):
         yield int(version), api_env, migration_env, client, admin_env
     finally:
         if (cluster_path / "postmaster.pid").exists():
-            run(controller, "stop", "-D", cluster_path, "-m", "fast", "-w", "-t", "30")
+            # The files are thrown away, so nothing waits for a slow disk to save them.
+            run(controller, "stop", "-D", cluster_path, "-m", "immediate", "-w", "-t", "60")
         assert_port_closed(DB_PORT)
 
 
@@ -325,7 +326,7 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path, monkeypatch):
 def test_health_refuses_requests_after_postgres_stops(cluster, tmp_path):
     _, api_env, _, _, _ = cluster
     with running_api(api_env, tmp_path):
-        run(PATCHED_BIN / "pg_ctl.exe", "stop", "-D", tmp_path / "data", "-m", "fast", "-w")
+        run(PATCHED_BIN / "pg_ctl.exe", "stop", "-D", tmp_path / "data", "-m", "immediate", "-w")
         assert_port_closed(DB_PORT)
         assert health() == (503, b'{"status":"unavailable"}')
 
@@ -779,7 +780,7 @@ def test_identity_owner_scope(cluster):
         ("pip_identity", "UPDATE"): [
             "identity.membership.id", *columns("identity.account", "credential_generation revision state"),
             *columns("identity.factor", "last_step revoked_at used_at"),
-            *columns("policy.control", "authority_generation kill_generation revision stopped"),
+            *columns("policy.control", "authority_generation kill_generation personal_generation revision stopped"),
             *columns("identity.challenge", "consumed_at tries"), *columns("identity.session", "revoked_at seen_at"),
         ],
         ("pip_identity", "DELETE"): ["identity.auth_failure", "identity.challenge", "identity.setup_approval"],
@@ -808,7 +809,7 @@ def test_identity_owner_scope(cluster):
         ("pip_schedule_dispatcher", "SELECT"): [
             *columns("runtime.schedule",
                      "due_at enabled grant_id id kind owner_id period_rule revision time_zone workspace_id"),
-            *columns("runtime.job", "attempts due_at grant_id id input input_revision kind lease_expires_at lease_token "
+            *columns("runtime.job", "attempts due_at grant_id id input_revision kind lease_expires_at lease_token "
                                     "occurrence_key owner_id period_key principal_id priority privacy_generation "
                                     "refresh_generation schedule_id state workspace_id"),
             *columns("runtime.attempt", "finished_at job_id lease_token owner_id workspace_id"),
@@ -862,11 +863,12 @@ def test_identity_owner_scope(cluster):
             *columns("identity.account", "credential_generation id state"),
             *columns("identity.membership", "id owner_id principal_id state workspace_id"),
             *columns("identity.session", "account_id expires_at generation id membership_id revoked_at seen_at token_hash"),
-            *columns("policy.control", "authority_generation id owner_id privacy_generation stopped workspace_id"),
+            *columns("policy.control",
+                     "authority_generation id owner_id personal_generation privacy_generation stopped workspace_id"),
             *columns('policy."grant"', "expires_at id owner_id purpose revoked_at service_key target_kind target_ref "
                                        "valid_from workspace_id"),
-            *columns("runtime.job", "authority_generation grant_id id kind lease_expires_at lease_proof_hash lease_token "
-                                    "owner_id principal_id privacy_generation state workspace_id"),
+            *columns("runtime.job", "authority_generation grant_id id input kind lease_expires_at lease_proof_hash "
+                                    "lease_token owner_id principal_id privacy_generation state workspace_id"),
             *columns("runtime.schedule", "grant_id id kind owner_id workspace_id"),
         ],
         ("pip_scope_binder", "UPDATE"): [f"{table}.id" for table in lockable],

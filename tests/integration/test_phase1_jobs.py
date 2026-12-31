@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import sys
+from threading import Event
 import time
 from uuid import uuid4
 
@@ -56,21 +57,22 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
     sql(";".join(script))
     numbers = iter(range(1000, 9000))
 
-    def add_job(person=OWNER, home=HOME, receipt=None, **values):
-        """Queue a job, with a receipt when a count is given."""
+    def add_job(person=OWNER, home=HOME, receipt=0, **values):
+        """Queue a job with a receipt of this count, or without one."""
         number = next(numbers)
         now = f"(SELECT {{}} FROM policy.control WHERE workspace_id = {home})"
-        sql(insert("runtime.job", **{
+        script = [insert("runtime.job", **{
             "id": uid(number), "owner_id": person, "workspace_id": home, "kind": "'import_summary'",
             "occurrence_key": f"'{number}/1'", "period_key": "'x'", "principal_id": person,
             "authority_generation": now.format("authority_generation"),
             "privacy_generation": now.format("privacy_generation"), "input_revision": 1,
             "input": "'{}'" if receipt is None else f"jsonb_build_object('receipt_id', {uid(number)})",
-            "due_at": "now()", **values}))
+            "due_at": "now()", **values})]
         if receipt is not None:
-            sql(insert("ingest.receipt", id=uid(number), owner_id=person, workspace_id=home,
+            script.append(insert("ingest.receipt", id=uid(number), owner_id=person, workspace_id=home,
                        batch_id=uid(51 if person == OWNER else 52), preview_revision=number,
                        selection_hash="sha256('x')", committed_count=receipt, job_id=uid(number)))
+        sql(";".join(script))
         return uid(number)
 
     def job(number):
@@ -109,11 +111,18 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
     try:
         # Each job reads only the receipt that it names, for either owner, and runs once.
         mine, other = add_job(receipt=7), add_job(GUEST, GUEST_HOME, receipt=3)
+        # One without its own receipt fails at once. A receipt of no rows is a good result.
         empty, strange = add_job(), add_job(kind="'unheard_of'")
-        assert [runner.run_next(engine) for _ in range(5)] == [True] * 4 + [False]
+        bad = [add_job(receipt=None, input=given) for given in (
+            "'{}'", """'{"receipt_id": "x"}'""", f"jsonb_build_object('receipt_id', {uid(9999)})",
+            f"jsonb_build_object('receipt_id', {other})")]
+        assert [runner.run_next(engine) for _ in range(9)] == [True] * 8 + [False]
+        for one in bad:
+            assert job(one) == ["failed", 1, None, ["failed"]]
+        assert value("SELECT count(*) FROM runtime.attempt WHERE reason_code = 'no_receipt'") == "4"
         assert job(mine) == ["done", 1, {"receipts": 1, "committed": 7}, ["done"]]
         assert job(other) == ["done", 1, {"receipts": 1, "committed": 3}, ["done"]]
-        assert job(empty) == ["done", 1, {"receipts": 0, "committed": 0}, ["done"]]
+        assert job(empty) == ["done", 1, {"receipts": 1, "committed": 0}, ["done"]]
         assert job(strange) == ["failed", 1, None, ["failed"]]
 
         # Two workers ask at once, twenty times. One gets the job. The next in line is by due time, then priority.
@@ -271,6 +280,27 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         assert remade(waiting)[0] == "done"
         assert remade(running) == ["done", 1, {"receipts": 1, "committed": 4}, ["done"]]
 
+        # A recovery of the account ends the person's own work for good: what waits, and what a lost worker leaves
+        # later. A stop in between changes nothing. New work, and that of a service, goes on.
+        left = add_job()
+        lease = runner.claim(engine)
+        lease.start()
+        waits, service = add_job(), add_job(principal_id="NULL", grant_id=GRANT)
+        sql(f"SELECT identity.end_authority({OWNER}, 'operator', 'identity.recovery', false)")
+        lost(lambda: finish(lease))
+        runner.sweep(engine)
+        assert job(waits)[0] == job(service)[0] == "cancelled" and job(left)[0] == "running"
+        assert remade(waits) is None and remade(service)[:2] == ["queued", 0]
+        force(f"UPDATE policy.control SET authority_generation = authority_generation + 1 WHERE owner_id = {OWNER}")
+        expire(left)
+        fresh = add_job()
+        runner.sweep(engine)
+        assert job(left) == ["cancelled", 1, None, ["lost"]] and remade(left) is None
+        assert [runner.run_next(engine) for _ in range(3)] == [True, True, False] and job(fresh)[0] == "done"
+        # The scheduler makes a job again without the right to read what is in any job.
+        assert "permission denied" in run(*client, "-c", "SET ROLE pip_schedule_dispatcher; "
+                                          "SELECT input FROM runtime.job", env=admin_env, check=False).stderr
+
         # Work of a passed authority is never claimed. It is made again only for a live person or grant, and never
         # after a privacy change.
         private = add_job()
@@ -294,16 +324,20 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         assert value(f"SELECT count(*) FROM runtime.job AS new JOIN runtime.job AS old ON old.id = {live} "
                      "AND (new.priority, new.due_at, new.grant_id) = (old.priority, old.due_at, old.grant_id)") == "2"
         assert runner.run_next(engine) and not runner.run_next(engine) and remade(live)[0] == "done"
-        assert value("SELECT count(*), bool_and(refresh_generation = 2) FROM runtime.job "
-                     "WHERE occurrence_key !~ '/1$'") == "4|t"  # The fourth is below.
+        assert value("SELECT string_agg(refresh_generation::text, ' ' ORDER BY refresh_generation), "
+                     "bool_and(occurrence_key ~ ('/' || refresh_generation || '$')) "
+                     "FROM runtime.job WHERE refresh_generation > 1") == "2 2 2 2 2 3|t"  # One of them is below.
         assert job(future)[0] == remade(future)[0] == "cancelled"  # Made again after the stop, not after the other.
         assert value("SELECT string_agg(use_case, ' ' ORDER BY occurred_at) FROM runtime.audit_event "
                      "WHERE use_case LIKE 'automation.%'") == "automation.stop automation.restart"
 
         # A schedule that slept for three days makes one job for the newest day, and asking again makes none.
-        schedule = uid(60)
-        sql(insert("runtime.schedule", id=schedule, owner_id=OWNER, workspace_id=HOME, kind="'import_summary'",
-                   period_rule="'daily 00:00'", time_zone="'Asia/Kolkata'", grant_id=GRANT, enabled="true",
+        schedule, timer = uid(60), uid(7)
+        monkeypatch.setitem(runner.KINDS, "made_up_run", lambda lease, job: "{}")
+        sql(insert('policy."grant"', id=timer, owner_id=OWNER, workspace_id=HOME, service_key="'job_runner'",
+                   purpose="'made_up_run'", target_kind="'identity.workspace'", target_ref=HOME, valid_from="now()"))
+        sql(insert("runtime.schedule", id=schedule, owner_id=OWNER, workspace_id=HOME, kind="'made_up_run'",
+                   period_rule="'daily 00:00'", time_zone="'Asia/Kolkata'", grant_id=timer, enabled="true",
                    due_at="(date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') - interval '3 days') "
                           "AT TIME ZONE 'Asia/Kolkata'"))
         made = f"SELECT count(*) FROM runtime.job WHERE schedule_id = {schedule}"
@@ -311,10 +345,10 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         for blocked, back in (
             (f"UPDATE policy.control SET stopped = true WHERE owner_id = {OWNER}",
              f"UPDATE policy.control SET stopped = false WHERE owner_id = {OWNER}"),
-            (f'UPDATE policy."grant" SET revoked_at = now() WHERE id = {GRANT}',
-             f'UPDATE policy."grant" SET revoked_at = NULL WHERE id = {GRANT}'),
-            (f"UPDATE policy.\"grant\" SET purpose = 'other' WHERE id = {GRANT}",
-             f"UPDATE policy.\"grant\" SET purpose = 'import_summary' WHERE id = {GRANT}"),
+            (f'UPDATE policy."grant" SET revoked_at = now() WHERE id = {timer}',
+             f'UPDATE policy."grant" SET revoked_at = NULL WHERE id = {timer}'),
+            (f"UPDATE policy.\"grant\" SET purpose = 'other' WHERE id = {timer}",
+             f"UPDATE policy.\"grant\" SET purpose = 'made_up_run' WHERE id = {timer}"),
         ):
             force(blocked)
             runner.sweep(engine)
@@ -333,6 +367,30 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog):
         runner.sweep(engine)
         assert value(made) == "1" and runner.run_next(engine) and not runner.run_next(engine)
         assert value(f"SELECT state FROM runtime.job WHERE schedule_id = {schedule}") == "done"
+
+        # A queue that never empties does not hold up lost jobs and schedules for more than a minute.
+        lapsed = add_job()
+        runner.claim(engine)
+        for _ in range(3):
+            add_job()
+        seen, clock, stop = [], [0], Event()
+
+        def busy(lease, job_input):
+            if not seen:
+                expire(lapsed)
+                force(f"UPDATE runtime.schedule SET due_at = now() WHERE id = {schedule}")
+            seen.append((job(lapsed)[0], value(ready)))
+            clock[0] += runner.SWEEP_SECONDS
+            if len(seen) == 3:
+                stop.set()
+            return "{}"
+
+        with monkeypatch.context() as patch:
+            patch.setitem(runner.KINDS, "import_summary", busy)
+            patch.setattr(runner, "monotonic", lambda: clock[0])
+            runner.run(engine, stop)
+        assert seen == [("running", "t"), ("retry_wait", "f"), ("retry_wait", "f")]
+        assert runner.run_next(engine) and not runner.run_next(engine) and job(lapsed)[0] == "done"
 
         # The real program is killed while it works. Started again, it finishes the job once.
         def start():

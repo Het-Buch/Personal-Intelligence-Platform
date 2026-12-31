@@ -276,7 +276,8 @@ def read_automation(request: Request):
 def set_automation(body: Automation, request: Request, session: bytes = Depends(with_page_token(SESSION)),
                    if_match: Annotated[str | None, Header()] = None):
     """Stop automation at once, or start it again with fresh proof. Work of before a stop never publishes."""
-    count_use(session, REQUESTS_A_MINUTE)
+    # A stop has its own count, so that nothing else the page did can hold it up.
+    count_use(b"stop:" + session if body.stopped else session, REQUESTS_A_MINUTE)
     engine, seen = request.app.state.sign_in_engine, None
     if not body.stopped:
         if if_match is None:
