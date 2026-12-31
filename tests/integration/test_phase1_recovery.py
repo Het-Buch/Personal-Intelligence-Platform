@@ -279,6 +279,7 @@ def test_recovery_and_account_state(cluster, monkeypatch, tmp_path, capsys):
         assert len(set(new_codes)) == 10 and not set(new_codes) & set(codes)
         assert printed.count("That code is not right") == 1 and password not in printed
         assert generations() == "2 2" and kept_secrets() == {shown_secrets[-1]}
+        assert value("max(personal_generation) FROM policy.control") == "2"
         assert value("count(*) FROM identity.session WHERE revoked_at IS NULL") == "1"  # The guest's.
         assert value("count(*) FROM identity.challenge") == "0" and not session_works(session)
         assert not job_works(job) and job_works(new_job())

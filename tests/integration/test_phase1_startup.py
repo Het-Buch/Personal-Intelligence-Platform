@@ -625,6 +625,9 @@ def test_identity_sign_in_and_permission_tables(cluster):
           for name in ("kill_generation", "privacy_generation", "authority_generation", "revision")),
         *((change("policy.control", f"{name} = 9") + "; " + change("policy.control", f"{name} = 8"), check)
           for name in ("kill_generation", "privacy_generation", "authority_generation")),
+        # The table check allows 8 here, so only the trigger can refuse it.
+        (change("policy.control", "authority_generation = 9, personal_generation = 9") + "; "
+         + change("policy.control", "personal_generation = 8"), check),
         (grant(principal_id=one), unique),
         (grant(service_key="'price_reader'"), unique),
         (grant(), check),
