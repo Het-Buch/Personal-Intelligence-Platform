@@ -15,7 +15,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app import local_sink
 from app.database import WORKER_ROLE, create_database_engine
-from app.error_log import keep, trace
+from app.error_log import keep, show, trace
 
 
 MAX_ATTEMPTS = 3
@@ -172,12 +172,13 @@ def local_delivery(lease: Lease, job: dict) -> tuple:
             return *DONE, json.dumps({"notice": state})
 
         # The attempt is on record now, so a stop at any point from here on is found by the next run.
+        text = f"Your import is done. Rows kept: {found.committed_count}.\n"
         try:
             if state == "pending":
                 tried = True
-                sent = local_sink.send(key, f"Your import is done. Rows kept: {found.committed_count}.\n")
+                sent = local_sink.send(key, text)
             else:
-                sent = local_sink.look_up(key)
+                sent = local_sink.look_up(key, text)
         except OSError as error:
             log.error("Job %s could not use the notice folder: %s.", lease.job_id, trace(error))
             if state == "pending":
@@ -303,7 +304,7 @@ def run(engine, stop: Event) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    show()
     stop = Event()
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
@@ -313,7 +314,7 @@ def main() -> None:
         run(create_database_engine(WORKER_ROLE), stop)
     except Exception as error:
         log.error("The runner stopped: %s.", trace(error))
-        raise
+        raise SystemExit(1) from None  # Python would print the text of the error.
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import uvicorn
 
 from app import file_import, sign_in
 from app.database import DatabasePolicyError, LOCAL_HOST, SIGN_IN_ROLE, create_database_engine, driver_summary
-from app.error_log import keep, trace
+from app.error_log import keep, show, trace
 from app.price_file import MAX_BYTES
 from app.sign_in import Refused
 
@@ -40,10 +40,12 @@ async def lifespan(application: FastAPI):
         engine, sign_in_engine = create_database_engine(), create_database_engine(SIGN_IN_ROLE)
         for one in (engine, sign_in_engine):
             probe_database(one)
+        log.info("Synthetic database checked. %s.", driver_summary())
     except Exception as error:
-        log.error("The app cannot start: %s.", trace(error))
-        raise
-    log.info("Synthetic database checked. %s.", driver_summary())
+        # Only the text of our own policy holds no private value. The server prints whatever is raised here.
+        policy = f" {error}" if isinstance(error, DatabasePolicyError) else ""
+        log.error("The app cannot start: %s.%s", trace(error), policy)
+        raise RuntimeError("See the line above.") from None
     application.state.database_engine = engine
     application.state.sign_in_engine = sign_in_engine
     try:
@@ -129,7 +131,7 @@ def health(request: Request):
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    show()
     keep(log, "app")
     # Without a setup of its own, uvicorn leaves the two lines above as they are.
     try:

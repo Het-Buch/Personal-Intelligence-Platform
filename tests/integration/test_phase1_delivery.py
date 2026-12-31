@@ -29,7 +29,7 @@ def test_a_notice_is_sent_at_most_once(cluster, monkeypatch, caplog):
                      WHERE d.outbox_id = o.id))
                 FROM runtime.outbox AS o WHERE o.event_key = 'receipt/' || {receipt}"""))
             files = [folder / f"{key}.txt" for key in found.pop()]
-            return *found, sum(file.exists() and "import is done" in file.read_text() for file in files)
+            return *found, sum(file.exists() and b"import is done" in file.read_bytes() for file in files)
 
         def delivery(receipt):
             """Return the ID of the newest delivery job for this receipt."""
@@ -129,6 +129,16 @@ def test_a_notice_is_sent_at_most_once(cluster, monkeypatch, caplog):
             assert runner.run_next(engine) and again(never) and again(never) and not again(never)
         assert job(delivery(never)) == ["failed", 3, None, ["retry", "retry", "failed"]]
         assert notice(never) == ("unknown", ["unknown"], 0)
+
+        # A file with anything else in it proves nothing, whether it can be read as text or not.
+        for wrong in (b"Your import is done. Rows kept: 3.\n", b"\xff\x00"):
+            damaged = published()
+            stop_at("send", before=False)
+            sent_key = value(f"SELECT attempt_key FROM runtime.delivery WHERE state = 'released'")
+            (folder / f"{sent_key}.txt").write_bytes(wrong)
+            assert again(damaged) and again(damaged) and not again(damaged)
+            assert job(delivery(damaged))[0] == "failed" and notice(damaged)[:2] == ("unknown", ["unknown"])
+            assert (folder / f"{sent_key}.txt").read_bytes() == wrong
 
         # Each attempt is proved to have failed. After the third one there is no other.
         def refuse(key, text):

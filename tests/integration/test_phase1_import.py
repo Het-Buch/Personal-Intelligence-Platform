@@ -217,7 +217,12 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
                 refused(owner.send("POST", f"/imports/{item['import_id']}/confirm", {"preview_revision": 2},
                                    Idempotency_Key=bad), status, code)
             refused(confirm(owner, item, 1, key=known), 409, "key_used")
+            # A repeat with a new key gets the same receipt, and from then on that key belongs to it too.
             assert confirm(owner, item, 2, key="another-key-of-mine").result == both[0].result
+            assert value("SELECT count(DISTINCT receipt_ref) || '/' || count(*) FROM runtime.mutation_key") == "1/2"
+            later = opened(owner, record(89))
+            refused(confirm(owner, later, key="another-key-of-mine"), 409, "key_used")
+            assert value("SELECT count(*) FROM ingest.receipt") == "1"
             assert counts(both[0].result) == {"committed": 8, "duplicate": 2, "left_out": 5}
             assert kept() == 8 and value("SELECT count(*) FROM ingest.receipt") == "1"
             assert kept("quality = 'unverified_corrected' AND source_item = 'record-3'") == 1
@@ -261,23 +266,27 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
             assert kept("source_item = 'record-30'") == 1
 
             # Two imports of two sources with one key at once. Both find the key unused and wait to write it. One is
-            # kept, and the other leaves nothing behind.
+            # kept, and the other leaves nothing behind. Then the same with a repeat of an import that is kept already.
             sql(insert("ingest.source", id=uid(60), owner_id=OWNER, workspace_id=HOME, provider="'second'",
                        purpose="'daily_prices'", rights_state="'confirmed'"))
-            shared = [opened(owner, record(90)), opened(owner, record(91), source=uid(60))]
-            before = [value(f"SELECT count(*) FROM {table}") for table in ("runtime.job", "ingest.receipt")]
-            browsers = visitor(OWNER), visitor(OWNER)
-            with held(client, admin_env, sql,
-                      "LOCK TABLE runtime.mutation_key IN SHARE MODE; SELECT pg_current_xact_id()"):
-                asked = [pool.submit(confirm, browser, one, key="one-key-for-two-files")
-                         for browser, one in zip(browsers, shared)]
-                wait_for(sql, "pid = pg_backend_pid() AND 2 = (SELECT count(*) FROM pg_stat_activity AS w "
-                              "WHERE w.wait_event_type = 'Lock' AND w.wait_event = 'relation' AND w.usename = 'pip_api')")
-            both = [one.result(20) for one in asked]
-            assert sorted(one.status for one in both) == [201, 409]
-            refused(next(one for one in both if one.status == 409), 409, "key_used")
-            assert [value(f"SELECT count(*) FROM {table}") for table in ("runtime.job", "ingest.receipt")] == [
-                str(int(one) + 1) for one in before]
+            kept_already = opened(owner, record(92), source=uid(60))
+            assert confirm(owner, kept_already).status == 201
+            browsers, tables = (visitor(OWNER), visitor(OWNER)), ("runtime.job", "ingest.receipt")
+            for number, second in enumerate((opened(owner, record(91), source=uid(60)), kept_already)):
+                shared = opened(owner, record(90 + 4 * number)), second
+                before = [int(value(f"SELECT count(*) FROM {table}")) for table in tables]
+                with held(client, admin_env, sql,
+                          "LOCK TABLE runtime.mutation_key IN SHARE MODE; SELECT pg_current_xact_id()"):
+                    asked = [pool.submit(confirm, browser, one, key=f"one-key-for-two-files-{number}")
+                             for browser, one in zip(browsers, shared)]
+                    wait_for(sql, "pid = pg_backend_pid() AND 2 = (SELECT count(*) FROM pg_stat_activity AS w WHERE "
+                                  "w.wait_event_type = 'Lock' AND w.wait_event = 'relation' AND w.usename = 'pip_api')")
+                both = [one.result(20) for one in asked]
+                assert sorted(one.status for one in both) == [201, 409]
+                refused(next(one for one in both if one.status == 409), 409, "key_used")
+                added = 1 if number == 0 else int(both[0].status == 201)
+                assert [int(value(f"SELECT count(*) FROM {table}")) for table in tables] == [
+                    one + added for one in before]
 
             # A correction and a confirmation at once: whichever is second finds that the preview has moved on.
             race = opened(owner, record(31))

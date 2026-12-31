@@ -3,13 +3,13 @@
 The text of an error can hold a private value. Only its class, its database code and its place in our code are kept.
 """
 
-from contextlib import suppress
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 
 from app.database import ROOT
+from app.secret_store import only_ours
 
 
 APP = ROOT / "app"
@@ -19,7 +19,7 @@ MAX_BYTES = 1_000_000
 OLDER_FILES = 4
 
 
-def trace(error: Exception) -> str:
+def trace(error: BaseException) -> str:
     """Name an error without its text, and the last line of our own code that it passed."""
     place, step = "app", error.__traceback__
     while step:
@@ -31,20 +31,44 @@ def trace(error: Exception) -> str:
     return " ".join(filter(None, (type(cause).__name__, getattr(cause, "sqlstate", None), "at", place)))
 
 
+def _ours(record: logging.LogRecord) -> bool:
+    return Path(record.pathname).is_relative_to(APP)
+
+
 class _Line(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        # The usual format adds the text of an error when a record carries one.
-        return f"{self.formatTime(record)} {record.levelname} {record.getMessage()}"
+        """Leave out the text of an error, and what a library says about a problem. It can hold that text too."""
+        error = record.exc_info and record.exc_info[1]
+        text = record.getMessage() if _ours(record) or record.levelno < logging.WARNING else record.name
+        return " ".join(filter(None, (self.formatTime(record), record.levelname, text, error and trace(error))))
 
 
-def keep(logger: logging.Logger, program: str) -> logging.Handler:
-    """Write the messages of our own code to a file too. A file that cannot be written never stops the program."""
-    with suppress(OSError):
-        FOLDER.mkdir(mode=0o700, parents=True, exist_ok=True)  # Only this account may open what is in it.
+def private_folder(folder: Path, files: str) -> None:
+    """Make a folder for this account alone. Refuse one that is there already if others may open it or these files."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for path in (folder, *folder.glob(files)):
+        if path.is_symlink() or path.is_junction() or not only_ours(path):
+            raise PermissionError("Others may open this.")
+
+
+def show() -> None:
+    """Write messages to the window, without the text of an error."""
+    screen = logging.StreamHandler()
+    screen.setFormatter(_Line())
+    logging.basicConfig(level=logging.INFO, handlers=[screen])
+
+
+def keep(logger: logging.Logger, program: str) -> logging.Handler | None:
+    """Write the messages of our own code to a file too. A folder that cannot be used never stops the program."""
+    try:
+        private_folder(FOLDER, f"{program}.log*")
+    except OSError as error:
+        logger.error("No log file is kept. Use a log folder that only this account may open: %s.", trace(error))
+        return None
     # ponytail: one process for each file. On Windows a second one would keep the first from changing files.
     file = RotatingFileHandler(FOLDER / f"{program}.log", maxBytes=MAX_BYTES, backupCount=OLDER_FILES,
                                encoding="utf-8", delay=True)
     file.setFormatter(_Line())
-    file.addFilter(lambda record: Path(record.pathname).is_relative_to(APP))  # A library can log any text.
+    file.addFilter(_ours)
     logger.addHandler(file)
     return file

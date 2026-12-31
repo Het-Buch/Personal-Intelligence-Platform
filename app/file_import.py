@@ -304,14 +304,17 @@ def confirm_import(body: Confirmation, request: Request, import_id: UUID,
             raise _key_used()
         if body.preview_revision != batch["preview_revision"]:
             raise _changed()
-        if batch["state"] == "preview":
-            receipt = _keep(connection, batch)
-            # Another confirmation can take the key while this one works. Then all of this is undone.
-            if connection.exec_driver_sql("""
-                INSERT INTO runtime.mutation_key (operation, client_key, request_digest, receipt_ref, response_kind)
-                VALUES ('ingest.confirm', %s, %s, %s, 'ingest.receipt') ON CONFLICT DO NOTHING
-            """, (key, digest, receipt)).rowcount != 1:
-                raise _key_used()
+        new = batch["state"] == "preview"
+        receipt = _keep(connection, batch) if new else connection.exec_driver_sql(
+            "SELECT id FROM ingest.receipt WHERE batch_id = %s", (import_id,)).scalar_one()
+        # A key belongs to one receipt from its first use on, also when the receipt is older than the key. Another
+        # confirmation can take the key while this one works. Then all of this is undone.
+        if used is None and connection.exec_driver_sql("""
+            INSERT INTO runtime.mutation_key (operation, client_key, request_digest, receipt_ref, response_kind)
+            VALUES ('ingest.confirm', %s, %s, %s, 'ingest.receipt') ON CONFLICT DO NOTHING
+        """, (key, digest, receipt)).rowcount != 1:
+            raise _key_used()
+        if new:
             summary = _finish(connection, request, "ingest.confirm", batch)
         else:
             summary = _summary(connection, batch)
