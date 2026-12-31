@@ -15,15 +15,20 @@ API_ROLE = "pip_api"
 MIGRATION_ROLE = "pip_migrator"
 SETUP_ROLE = "pip_setup"
 SIGN_IN_ROLE = "pip_sign_in"
+WORKER_ROLE = "pip_worker"
 PASSWORD_KEYS = {
     API_ROLE: "PIP_PHASE1_DB_PASSWORD",
     MIGRATION_ROLE: "PIP_PHASE1_MIGRATION_PASSWORD",
     SETUP_ROLE: "PIP_PHASE1_SETUP_PASSWORD",
     SIGN_IN_ROLE: "PIP_PHASE1_SIGN_IN_PASSWORD",
+    WORKER_ROLE: "PIP_PHASE1_WORKER_PASSWORD",
 }
 SCHEMA_OWNER = "pip_schema_owner"
 SCOPE_BINDER = "pip_scope_binder"
 IDENTITY_OWNER = "pip_identity"
+JOB_CLAIMER = "pip_job_claimer"
+SCHEDULE_DISPATCHER = "pip_schedule_dispatcher"
+FIXED_ROLES = [SCHEMA_OWNER, SCOPE_BINDER, IDENTITY_OWNER, JOB_CLAIMER, SCHEDULE_DISPATCHER]
 TEST_PORTS = {3000, 5000, 8000, 8080, 5432}
 
 
@@ -156,7 +161,7 @@ def create_database_engine(role: str = API_ROLE):
                       )
                 ))
                 """,
-                (role, role, [SCHEMA_OWNER, SCOPE_BINDER, IDENTITY_OWNER], role == MIGRATION_ROLE),
+                (role, role, FIXED_ROLES, role == MIGRATION_ROLE),
             ).fetchone()
             if verdict != (True,):
                 raise DatabasePolicyError("Database login failed its restricted role check.")

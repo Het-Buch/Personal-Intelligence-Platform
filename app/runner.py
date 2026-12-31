@@ -1,0 +1,187 @@
+"""Run one job at a time. Every read and write first proves the lease of the job."""
+
+from contextlib import contextmanager
+from hashlib import sha256
+import logging
+import random
+import secrets
+import signal
+from threading import Event, Thread
+
+from sqlalchemy.exc import DBAPIError
+
+from app.database import WORKER_ROLE, create_database_engine
+
+
+MAX_ATTEMPTS = 3
+RENEW_SECONDS = 20
+LOOK_SECONDS = 10
+log = logging.getLogger("pip.runner")
+
+
+class LeaseLost(Exception):
+    """Another worker may have the job now, or its authority has ended. Nothing was kept."""
+
+
+class Lease:
+    """A claimed job. The proof stays in this process and the database keeps only its hash."""
+
+    def __init__(self, engine, job_id, kind: str, token: int, proof: bytes):
+        self.engine, self.job_id, self.kind, self.token, self.proof = engine, job_id, kind, token, proof
+
+    @contextmanager
+    def bound(self):
+        """Open one short transaction for this job. It holds the job and the stop switch, so do slow work outside."""
+        try:
+            with self.engine.begin() as connection:
+                connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+                connection.exec_driver_sql("SELECT identity.bind_job(%s, %s)", (self.job_id, self.proof))
+                yield connection
+        except DBAPIError as error:
+            if getattr(error.orig, "sqlstate", None) == "28000":
+                raise LeaseLost from None
+            raise
+
+    def _change(self, connection, assignments: str, values: dict) -> None:
+        """Change the job only while this lease is live. This must be the last write of its transaction."""
+        changed = connection.exec_driver_sql(
+            f"UPDATE runtime.job SET {assignments} WHERE id = %(job)s AND lease_token = %(token)s "  # nosec B608
+            "AND state = 'running' AND lease_expires_at > clock_timestamp()",
+            {**values, "job": self.job_id, "token": self.token}).rowcount
+        if changed != 1:
+            raise LeaseLost
+
+    def start(self) -> dict:
+        """Record the attempt before any work and return what the job may know."""
+        with self.bound() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO runtime.attempt (job_id, lease_token) VALUES (%s, %s)", (self.job_id, self.token))
+            return dict(connection.exec_driver_sql(
+                "SELECT period_key, input_revision, input, attempts FROM runtime.job").mappings().one())
+
+    def renew(self) -> None:
+        with self.bound() as connection:
+            self._change(connection, "lease_expires_at = clock_timestamp() + interval '60 seconds'", {})
+
+    def finish(self, state: str, outcome: str, reason: str | None = None, result: str | None = None,
+               delay: float = 0) -> None:
+        """Keep the outcome and the result together, or neither."""
+        with self.bound() as connection:
+            connection.exec_driver_sql("""
+                UPDATE runtime.attempt SET finished_at = clock_timestamp(), outcome = %s, reason_code = %s
+                WHERE lease_token = %s AND finished_at IS NULL
+            """, (outcome, reason, self.token))
+            self._change(connection, "state = %(state)s, result = %(result)s::jsonb, lease_expires_at = NULL, "
+                         "lease_proof_hash = NULL, due_at = clock_timestamp() + %(delay)s * interval '1 second'",
+                         {"state": state, "result": result, "delay": delay})
+
+
+def import_summary(lease: Lease, job: dict) -> str:
+    """Return the counts of the import receipt that names this job, as JSON text made by the database."""
+    with lease.bound() as connection:
+        return connection.exec_driver_sql("""
+            SELECT jsonb_build_object('receipts', count(*), 'committed', COALESCE(sum(committed_count), 0))::text
+            FROM ingest.receipt
+        """).scalar_one()
+
+
+KINDS = {"import_summary": import_summary}
+
+
+def claim(engine) -> Lease | None:
+    proof = secrets.token_bytes(32)
+    with engine.begin() as connection:
+        row = connection.exec_driver_sql("SELECT * FROM runtime.claim_job(%s)", (sha256(proof).digest(),)).one_or_none()
+    return row and Lease(engine, row.job_id, row.job_kind, row.token, proof)
+
+
+def sweep(engine) -> None:
+    """Return lost jobs to the queue, make the jobs that are due and remove old scopes."""
+    for routine in ("runtime.recover_jobs()", "runtime.dispatch_schedules()", "identity.clear_old_scopes()"):
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+            connection.exec_driver_sql(f"SELECT {routine}")  # nosec B608
+
+
+def work(lease: Lease) -> None:
+    """Run a claimed job to its outcome. A renewal runs beside it until the outcome is written."""
+    finished = Event()
+
+    def keep():
+        while not finished.wait(RENEW_SECONDS):
+            try:
+                lease.renew()
+            except LeaseLost:
+                return
+            except DBAPIError:
+                log.warning("Job %s could not renew its lease.", lease.job_id)
+
+    job = lease.start()
+    renewal = Thread(target=keep, daemon=True)
+    renewal.start()
+    try:
+        try:
+            if lease.kind not in KINDS:
+                outcome = "failed", "failed", "unknown_kind"
+            else:
+                outcome = "done", "done", None, KINDS[lease.kind](lease, job)
+        except DBAPIError:
+            # Every kind here only reads before its outcome, so the whole job is safe to repeat.
+            if job["attempts"] < MAX_ATTEMPTS:
+                delay = random.uniform(0, 2 ** (job["attempts"] - 1))  # nosec B311
+                outcome = "retry_wait", "retry", "database", None, delay
+            else:
+                outcome = "failed", "failed", "database"
+        except LeaseLost:
+            raise
+        except Exception as error:
+            # The text of an error can hold private values, so only its class is logged.
+            log.error("Job %s failed: %s.", lease.job_id, type(error).__name__)
+            outcome = "failed", "failed", "program"
+        finished.set()
+        lease.finish(*outcome)
+    finally:
+        finished.set()
+        renewal.join()
+    log.info("Job %s %s: %s.", lease.job_id, lease.kind, outcome[0])
+
+
+def run_next(engine) -> bool:
+    """Run one due job. Say whether there was one."""
+    lease = claim(engine)
+    if lease is None:
+        return False
+    try:
+        work(lease)
+    except LeaseLost:
+        log.warning("Job %s lost its lease. Nothing was kept.", lease.job_id)
+    return True
+
+
+def run(engine, stop: Event) -> None:
+    """Work until told to stop. A job that has started is finished first."""
+    while not stop.is_set():
+        try:
+            sweep(engine)
+            while not stop.is_set() and run_next(engine):
+                pass
+        except DBAPIError as error:
+            log.error("The runner cannot reach its records: %s.", type(error.orig).__name__)
+        stop.wait(LOOK_SECONDS)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    stop = Event()
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: stop.set())
+    engine = create_database_engine(WORKER_ROLE)
+    try:
+        run(engine, stop)
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from app import credentials, secret_store, setup
-from app.database import DatabasePolicyError, SETUP_ROLE, create_database_engine
+from app.database import DatabasePolicyError, FIXED_ROLES, SETUP_ROLE, create_database_engine
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,7 @@ DB_PORT = int(os.environ.get("PIP_PHASE1_DB_PORT", "8080"))
 API_PORT = 8000
 DATABASE = "pip_phase1_synthetic"
 ADMIN = "pip_fixture_admin"
-OLDER_BIN = Path(os.environ.get("PIP_OLDER_POSTGRES_BIN", "C:/Program Files/PostgreSQL/17/bin"))
+OLDER_BIN = Path(os.environ.get("PIP_OLDER_POSTGRES_BIN", ROOT / ".work/phase1-runtime/postgresql-17.9/pgsql/bin"))
 PATCHED_BIN = ROOT / ".work/phase1-runtime/postgresql-17.12/pgsql/bin"
 LIBPQ_DIAGNOSTIC = "Psycopg python, libpq 17.12 from .work/phase1-runtime/postgresql-17.12/pgsql/bin/libpq.dll"
 
@@ -105,8 +105,8 @@ def assert_refused(client, env, refusals):
     assert list(zip(codes, refusals, strict=True)) == [(code, (text, code)) for text, code in refusals], tried.stderr
 
 
-def wait_for(sql, state):
-    deadline = time.monotonic() + 10
+def wait_for(sql, state, seconds=10):
+    deadline = time.monotonic() + seconds
     while sql(f"SELECT count(*) FROM pg_stat_activity WHERE {state}").stdout.strip() != "1":
         assert time.monotonic() < deadline, f"No client reached: {state}"
 
@@ -131,6 +131,7 @@ def cluster(request, tmp_path):
     api_password = secrets.token_hex(32)
     migration_password = secrets.token_hex(32)
     sign_in_password = secrets.token_hex(32)
+    worker_password = secrets.token_hex(32)
     cluster_path = tmp_path / "data"
     password_file = tmp_path / "password"
     assert_port_closed(DB_PORT)
@@ -166,7 +167,8 @@ def cluster(request, tmp_path):
         }
         base_env["PIP_PHASE1_DB_PORT"] = str(DB_PORT)
         admin_env = {**base_env, "PGPASSWORD": password}
-        api_env = {**base_env, "PIP_PHASE1_DB_PASSWORD": api_password, "PIP_PHASE1_SIGN_IN_PASSWORD": sign_in_password}
+        api_env = {**base_env, "PIP_PHASE1_DB_PASSWORD": api_password, "PIP_PHASE1_SIGN_IN_PASSWORD": sign_in_password,
+                   "PIP_PHASE1_WORKER_PASSWORD": worker_password}
         migration_env = {**base_env, "PIP_PHASE1_MIGRATION_PASSWORD": migration_password}
         client = [
             binaries / "psql.exe", "-X", "-w", "-h", "127.0.0.1",
@@ -178,13 +180,16 @@ def cluster(request, tmp_path):
             input_text=f"""
                 CREATE ROLE pip_api LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{api_password}';
                 CREATE ROLE pip_sign_in LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{sign_in_password}';
-                CREATE ROLE pip_worker LOGIN NOSUPERUSER NOBYPASSRLS;
+                CREATE ROLE pip_worker LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{worker_password}';
                 CREATE ROLE pip_setup LOGIN NOSUPERUSER NOBYPASSRLS;
                 CREATE ROLE pip_migrator LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{migration_password}';
                 CREATE ROLE pip_schema_owner NOLOGIN;
                 CREATE ROLE pip_scope_binder NOLOGIN;
                 CREATE ROLE pip_identity NOLOGIN;
-                GRANT pip_schema_owner, pip_scope_binder, pip_identity TO pip_migrator WITH INHERIT FALSE, SET TRUE;
+                CREATE ROLE pip_job_claimer NOLOGIN;
+                CREATE ROLE pip_schedule_dispatcher NOLOGIN;
+                GRANT pip_schema_owner, pip_scope_binder, pip_identity, pip_job_claimer, pip_schedule_dispatcher
+                    TO pip_migrator WITH INHERIT FALSE, SET TRUE;
                 CREATE DATABASE {DATABASE} OWNER pip_schema_owner TEMPLATE template0
                     LOCALE_PROVIDER icu ICU_LOCALE 'tr-TR';
                 REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC;
@@ -263,7 +268,7 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path, monkeypatch):
         "GRANT pip_migrator TO pip_api WITH INHERIT FALSE, SET FALSE",
         "REVOKE pip_migrator FROM pip_api",
     ))
-    for role in ("pip_schema_owner", "pip_scope_binder", "pip_identity"):
+    for role in FIXED_ROLES:
         cases += [
             (f"ALTER ROLE {role} {flag}", f"ALTER ROLE {role} NO{flag}")
             for flag in ("LOGIN", "SUPERUSER", "BYPASSRLS", "CREATEROLE")
@@ -713,13 +718,17 @@ def test_identity_owner_scope(cluster):
         "identity.membership": f"{locked} {add} identity_lock identity_read",
         "identity.owner_setting": f"{add} scope_read", "identity.session": f"{locked} identity_all",
         "identity.setup_approval": "identity_all",
-        "identity.transaction_scope": "binder_add binder_read", "identity.workspace": f"binder_read {add}",
+        "identity.transaction_scope": "binder_add binder_clear binder_read binder_read_old",
+        "identity.workspace": f"binder_read {add}",
         "policy.control": f"{locked} {add} identity_change identity_read", 'policy."grant"': locked,
-        "runtime.audit_event": f"{add} scope_add",
-        "runtime.job": f"{locked} scope_read", "runtime.schedule": "",
+        "runtime.attempt": "dispatch_read lease_add lease_change lease_read recover_change",
+        "runtime.audit_event": f"dispatch_add {add} scope_add",
+        "runtime.job": f"{locked} claim_change claim_read dispatch_add dispatch_read lease_change lease_read "
+                       "recover_change scope_read",
+        "runtime.schedule": "binder_read dispatch_change dispatch_read",
         "evidence.observation": "scope_add scope_read", "ingest.artifact": "",
         "ingest.batch": "scope_add scope_change scope_read", "ingest.preview_row": "scope_add scope_change scope_read",
-        "ingest.receipt": "scope_add scope_read", "ingest.source": "scope_lock scope_read",
+        "ingest.receipt": "lease_read scope_add scope_read", "ingest.source": "scope_lock scope_read",
     }.items())
     # These are all the rights of every role except the owner, on tables, columns, routines and schemas.
     rights = sql("""
@@ -784,11 +793,39 @@ def test_identity_owner_scope(cluster):
                      "actor_kind actor_ref correlation_id id outcome owner_id use_case workspace_id"),
         ],
         ("pip_api", "USAGE"): ["evidence", "identity", "ingest", "runtime"],
-        ("pip_worker", "USAGE"): ["identity", "runtime"],
+        ("pip_worker", "USAGE"): ["identity", "ingest", "runtime"],
+        ("pip_job_claimer", "USAGE"): ["identity", "runtime"],
+        ("pip_job_claimer", "EXECUTE"): ["identity.job_may_run", "runtime.claim_job"],
+        ("pip_job_claimer", "SELECT"): columns("runtime.job", "attempts due_at id kind lease_token priority state"),
+        ("pip_job_claimer", "UPDATE"): columns(
+            "runtime.job", "attempts lease_expires_at lease_proof_hash lease_token state"),
+        ("pip_schedule_dispatcher", "USAGE"): ["identity", "runtime"],
+        ("pip_schedule_dispatcher", "EXECUTE"): [
+            "identity.lock_schedule_authority", "runtime.dispatch_schedules", "runtime.recover_jobs"],
+        ("pip_schedule_dispatcher", "SELECT"): [
+            *columns("runtime.schedule",
+                     "due_at enabled grant_id id kind owner_id period_rule revision time_zone workspace_id"),
+            *columns("runtime.job", "attempts id kind lease_expires_at lease_token occurrence_key owner_id state "
+                                    "workspace_id"),
+            *columns("runtime.attempt", "finished_at job_id lease_token owner_id workspace_id"),
+        ],
+        ("pip_schedule_dispatcher", "INSERT"): [
+            *columns("runtime.job", "authority_generation due_at grant_id id input input_revision kind occurrence_key "
+                                    "owner_id period_key privacy_generation schedule_id workspace_id"),
+            *columns("runtime.audit_event", "actor_kind actor_ref correlation_id id outcome owner_id reason_code "
+                                            "target_token use_case workspace_id"),
+        ],
+        ("pip_schedule_dispatcher", "UPDATE"): [
+            "runtime.schedule.due_at", *columns("runtime.job", "due_at lease_expires_at lease_proof_hash state"),
+            *columns("runtime.attempt", "finished_at outcome reason_code")],
         ("pip_scope_binder", "USAGE"): ["identity", "policy", "runtime"],
         ("pip_api", "EXECUTE"): [*readers, "identity.bind_session"],
-        ("pip_worker", "EXECUTE"): [*readers, "identity.bind_job"],
-        ("pip_scope_binder", "EXECUTE"): [*readers, "identity.bind_job", "identity.bind_session"],
+        ("pip_worker", "EXECUTE"): [*readers, "identity.bind_job", "identity.clear_old_scopes", "runtime.claim_job",
+                                    "runtime.dispatch_schedules", "runtime.recover_jobs"],
+        ("pip_scope_binder", "EXECUTE"): [*readers, "identity.bind_job", "identity.bind_session",
+                                          "identity.clear_old_scopes", "identity.job_may_run",
+                                          "identity.lock_schedule_authority"],
+        ("pip_scope_binder", "DELETE"): ["identity.transaction_scope"],
         ("pip_api", "INSERT"): [
             *audit,
             *columns("ingest.batch", "domain input_hash parser_version rights_revision schema_version source_id"),
@@ -800,12 +837,20 @@ def test_identity_owner_scope(cluster):
         ],
         ("pip_api", "UPDATE"): [
             "ingest.source.id", "ingest.preview_row.receipt_id", *columns("ingest.batch", "preview_revision state")],
-        ("pip_worker", "INSERT"): audit,
+        ("pip_worker", "INSERT"): [*audit, *columns("runtime.attempt", "job_id lease_token")],
+        ("pip_worker", "UPDATE"): [
+            *columns("runtime.attempt", "finished_at outcome reason_code"),
+            *columns("runtime.job", "due_at lease_expires_at lease_proof_hash result state")],
         ("pip_scope_binder", "INSERT"): ["identity.transaction_scope"],
         ("pip_api", "SELECT"): [
             "identity.owner_setting", "evidence.observation", "ingest.batch", "ingest.preview_row", "ingest.receipt",
             "ingest.source", *columns("runtime.job", "attempts created_at due_at id kind period_key state")],
-        ("pip_worker", "SELECT"): ["identity.owner_setting"],
+        ("pip_worker", "SELECT"): [
+            "identity.owner_setting",
+            *columns("runtime.attempt", "finished_at job_id lease_token"),
+            *columns("runtime.job", "attempts id input input_revision lease_expires_at lease_token period_key state"),
+            "ingest.receipt.committed_count",
+        ],
         ("pip_scope_binder", "SELECT"): [
             "identity.transaction_scope",
             *columns("identity.workspace", "id state"),
@@ -817,6 +862,7 @@ def test_identity_owner_scope(cluster):
                                        "valid_from workspace_id"),
             *columns("runtime.job", "authority_generation grant_id id kind lease_expires_at lease_proof_hash lease_token "
                                     "owner_id principal_id privacy_generation state workspace_id"),
+            *columns("runtime.schedule", "grant_id id kind owner_id workspace_id"),
         ],
         ("pip_scope_binder", "UPDATE"): [f"{table}.id" for table in lockable],
     }
@@ -903,8 +949,7 @@ def test_identity_owner_scope(cluster):
         *(lease(uid(number + 100), f"bad-{number}") for number in bad_grants),
     ]))
 
-    logins = {"pip_api": api_env["PIP_PHASE1_DB_PASSWORD"], "pip_worker": secrets.token_hex(32)}
-    run(*client, input_text=f"ALTER ROLE pip_worker PASSWORD '{logins['pip_worker']}'", env=admin_env)
+    logins = {"pip_api": api_env["PIP_PHASE1_DB_PASSWORD"], "pip_worker": api_env["PIP_PHASE1_WORKER_PASSWORD"]}
 
     def script(role, text):
         """Run the text on one connection. Each step prints its rows or the code of its error."""
@@ -994,9 +1039,10 @@ def test_identity_owner_scope(cluster):
     forbidden = (
         "SELECT * FROM identity.session", "SELECT * FROM identity.account", "SELECT * FROM identity.transaction_scope",
         "SELECT * FROM policy.control", "SELECT * FROM runtime.schedule", "SELECT * FROM runtime.audit_event",
-        "SELECT input FROM runtime.job", "SELECT lease_proof_hash FROM runtime.job",
+        "SELECT lease_proof_hash FROM runtime.job", "SELECT result FROM runtime.job",
         "UPDATE identity.owner_setting SET stock_cap_inr = 1", "DELETE FROM identity.owner_setting",
-        "UPDATE runtime.job SET state = 'done'", "UPDATE runtime.audit_event SET outcome = 'failed'",
+        "UPDATE runtime.job SET attempts = 0", "UPDATE runtime.job SET lease_token = 9",
+        "DELETE FROM runtime.job", "DELETE FROM runtime.attempt", "UPDATE runtime.audit_event SET outcome = 'failed'",
         "DELETE FROM runtime.audit_event", "TRUNCATE runtime.audit_event",
         "SET ROLE pip_scope_binder", "SET ROLE pip_schema_owner", "CREATE TABLE identity.extra ()",
         add_audit() + " RETURNING id", add_audit(owner_id=two), add_audit(actor_kind="'operator'"),
@@ -1014,7 +1060,14 @@ def test_identity_owner_scope(cluster):
         results = " ".join(codes).split("try")[1:]
         assert [(text, code.strip()) for text, code in zip(attempts, results, strict=True)] == [
             (text, denied) for text in attempts], role
-    assert tried("pip_worker", bind_job(own_job, "own-job"), "SELECT id FROM runtime.job") == [denied]
+    for statement in ("SELECT input FROM runtime.job", "UPDATE runtime.job SET state = 'done'"):
+        assert tried("pip_api", bind("one"), statement) == [denied]
+    # A worker sees and changes the one job whose lease it proved, and nothing without a proof.
+    which = "SELECT id FROM runtime.job"
+    assert tried("pip_worker", bind_job(own_job, "own-job"), which) == [bare[own_job]]
+    assert tried("pip_worker", none + " WHERE false", which) == []
+    assert tried("pip_worker", bind_job(own_job, "own-job"),
+                 "UPDATE runtime.job SET lease_expires_at = clock_timestamp() + interval '61 seconds'") == [denied]
     seen = "SELECT count(*), bool_and(kind = 'test_run') FROM runtime.job"
     assert tried("pip_api", bind("one"), seen) == [f"{3 + len(bad_grants)}|t"]
     assert tried("pip_api", bind("two"), seen) == ["1|t"]
@@ -1149,7 +1202,7 @@ def test_identity_owner_scope(cluster):
 
     def schedule(**values):
         return scoped("runtime.schedule", **{
-            "kind": "'test_run'", "period_rule": "'daily'", "time_zone": "'Asia/Kolkata'", "grant_id": good_grant,
+            "kind": "'test_run'", "period_rule": "'daily 18:30'", "time_zone": "'Asia/Kolkata'", "grant_id": good_grant,
             "due_at": "now()", **values,
         })
 
