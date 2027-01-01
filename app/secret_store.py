@@ -4,9 +4,12 @@ The database holds only the references of the secrets.
 """
 
 from base64 import b64decode, b64encode
+from contextlib import contextmanager
 import ctypes
+import msvcrt
 from pathlib import Path
 import re
+import time
 
 from win32ctypes.pywin32 import pywintypes, win32cred
 
@@ -49,6 +52,27 @@ def remove(name: str) -> None:
     except pywintypes.error as error:
         if error.winerror != NOT_FOUND:
             raise
+
+
+@contextmanager
+def alone(file: Path, seconds: float = 10):
+    """Let one program or thread at a time go on. Windows ends the lock when a program dies."""
+    until = time.monotonic() + seconds
+    with file.open("ab") as held:
+        while True:
+            held.seek(0)
+            try:
+                msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() > until:
+                    raise TimeoutError("Another program is busy with this.") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            held.seek(0)
+            msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _described(ask, target, kind: int) -> tuple[str, str]:

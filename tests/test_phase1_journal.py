@@ -1,8 +1,10 @@
 """The journal keeps made-up deletions in order, sealed, and shows every gap."""
 
 from datetime import UTC, datetime, timedelta
+import json
 import shutil
 import subprocess
+from threading import Thread
 from uuid import uuid4
 
 import pytest
@@ -107,6 +109,34 @@ def test_only_the_next_entry_and_a_plain_key_are_taken(keys):
     for key in ("", "ssh-ed25519 AAAA", recipient.upper(), recipient + "\n", "age1tag1" + "q" * 54):
         refused(lambda: put(JOURNAL, 2, request, target, CUTOFF, prior, key), "public key")
     assert len(list(journal.FOLDER.iterdir())) == 1
+
+
+def test_the_copy_never_goes_back(keys, tmp_path, monkeypatch):
+    _, recipient, *_ = keys
+    place = tmp_path / "copy" / journal.COPY
+    monkeypatch.setenv("PIP_CHECKPOINT_FOLDER", str(place.parent))
+    fill(recipient, 2)
+    older = {"journal": str(JOURNAL), "number": 1, "digest": "1" * 64}
+    newest = journal.latest()
+    secret_store.save(journal.LATEST, json.dumps(older).encode())
+    # A slow writer waits for the one that moves the checkpoint, and then copies the newest one.
+    with journal.writing():
+        slow = Thread(target=journal.publish)
+        slow.start()
+        slow.join(0.5)
+        assert slow.is_alive() and not place.exists()
+        secret_store.save(journal.LATEST, json.dumps(newest).encode())
+    slow.join(10)
+    assert json.loads(place.read_bytes()) == newest
+    journal.publish()
+    for other in (older, {**newest, "digest": "2" * 64}, {**newest, "journal": str(uuid4()), "number": 9}):
+        secret_store.save(journal.LATEST, json.dumps(other).encode())
+        refused(journal.publish, "newer, or it belongs")
+        assert json.loads(place.read_bytes()) == newest
+    secret_store.remove(journal.LATEST)  # A lost checkpoint does not count as no deletion at all.
+    refused(journal.publish, "newer, or it belongs")
+    with journal.writing(), pytest.raises(TimeoutError), secret_store.alone(tmp_path / "journal.lock", 0.2):
+        pass
 
 
 def test_an_old_or_missing_backup_is_named(monkeypatch, caplog):

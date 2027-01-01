@@ -162,11 +162,7 @@ def make(folder: Path, recipient: str) -> Path:
         said |= {"format": 1, "made_at": at.isoformat(), "dump": _sealed(folder, f"{name}.dump.age", recipient, dump)}
     text = journal.text_of(said)
     digest = _sealed(folder, f"{name}.manifest.age", recipient, lambda out: out.write(text))
-    while True:  # The runner can add a deletion at the same moment. Then copy again, so that the newest one stays.
-        newest = journal.latest() or journal.NOTHING
-        journal.copy_out(journal.COPY, newest)
-        if newest == (journal.latest() or journal.NOTHING):
-            break
+    journal.publish()
     journal.copy_out(f"{name}.json", {"backup": name, "digest": digest})
     secret_store.save(TRUSTED.format(name), digest.encode())
     secret_store.save(NEWEST_BACKUP, at.isoformat().encode())

@@ -37,7 +37,7 @@ def _record(engine, request) -> bool:
                               made.prior)
         connection.exec_driver_sql("SELECT privacy.keep_digest(%s, %s)", (request, journal.digest(entry)))
     journal.add(entry, recipient() or "")
-    journal.copy_out(journal.COPY, journal.latest())
+    journal.publish()
     _step(engine, "set_recorded", request)
     return True
 

@@ -50,6 +50,26 @@ def latest() -> dict | None:
         return None
 
 
+def writing():
+    """Hold the end of the journal still. Whoever moves it, or copies it, does that in here."""
+    private_folder(FOLDER, "*.age")
+    return secret_store.alone(FOLDER.with_name(f"{FOLDER.name}.lock"))
+
+
+def publish() -> None:
+    """Copy the checkpoint to the other disk. The copy there never goes back or changes to another journal."""
+    place = os.environ.get("PIP_CHECKPOINT_FOLDER")
+    if not place:
+        return
+    with writing():
+        made, file = latest() or NOTHING, Path(place) / COPY
+        known = json.loads(file.read_bytes()) if file.exists() else NOTHING
+        if known["number"] and known != made and (
+                known["journal"] != made["journal"] or known["number"] >= made["number"]):
+            raise JournalError("The copy on the other disk is newer, or it belongs to another journal.")
+        copy_out(COPY, made)
+
+
 def copy_out(name: str, made: dict) -> bool:
     """Keep what a restore trusts in a folder on another disk too. False means that no such folder is set.
 
@@ -83,10 +103,15 @@ def add(made: dict, recipient: str) -> str:
         raise JournalError("Use the public key of the owner.")
     number = made["number"]
     mark = {"journal": made["journal"], "number": number, "digest": digest(made)}
+    with writing():
+        _add(made, number, mark, recipient)
+    return mark["digest"]
+
+
+def _add(made: dict, number: int, mark: dict, recipient: str) -> None:
     known, final = latest(), FOLDER / f"{number:012}-{made['request']}.age"
-    private_folder(FOLDER, "*.age")
     if known == mark and final.is_file():
-        return mark["digest"]
+        return
     before = known or {"journal": made["journal"], "number": 0, "digest": START}
     if before != {"journal": made["journal"], "number": number - 1, "digest": made["prior"]}:
         raise JournalError("This entry does not follow the newest one.")
@@ -104,7 +129,6 @@ def add(made: dict, recipient: str) -> str:
         finally:
             draft.unlink(missing_ok=True)
     secret_store.save(LATEST, json.dumps(mark).encode())
-    return mark["digest"]
 
 
 def read(key_file: Path, trusted: dict | None) -> list[dict]:
