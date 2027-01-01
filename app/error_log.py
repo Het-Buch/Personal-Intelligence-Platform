@@ -9,6 +9,7 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import sys
+import time
 
 from app.database import ROOT
 from app.secret_store import only_ours
@@ -18,7 +19,8 @@ APP = ROOT / "app"
 LOCAL = Path(os.environ.get("PIP_LOCAL_FOLDER") or Path.home() / ".personal-intelligence-platform")
 FOLDER = LOCAL / "logs"
 MAX_BYTES = 1_000_000
-OLDER_FILES = 4
+OLDER_FILES = 14  # One for each day with errors, or more on a day with many.
+DAYS = 14
 
 
 def trace(error: BaseException) -> str:
@@ -43,6 +45,30 @@ class _Line(logging.Formatter):
         error = record.exc_info and record.exc_info[1]
         text = record.getMessage() if _ours(record) or record.levelno < logging.WARNING else record.name
         return " ".join(filter(None, (self.formatTime(record), record.levelname, text, error and trace(error))))
+
+
+class _File(RotatingFileHandler):
+    """Start a new file on each new day, so that old lines can be removed as whole files."""
+
+    def shouldRollover(self, record: logging.LogRecord) -> bool:
+        if super().shouldRollover(record):
+            return True
+        with open(self.baseFilename, encoding="utf-8") as file:
+            first = file.read(10)
+        return bool(first) and first < time.strftime("%Y-%m-%d", time.localtime(record.created))
+
+    def doRollover(self) -> None:
+        super().doRollover()
+        clear(Path(self.baseFilename))
+
+
+def clear(log: Path) -> None:
+    """Remove the files of this log whose last line is too old. Nothing later than that is in them."""
+    # ponytail: a program that logs nothing for weeks keeps its last file until its next line or start.
+    for file in log.parent.glob(f"{log.name}*"):
+        with suppress(OSError):  # A file in use goes next time.
+            if file.stat().st_mtime < time.time() - (DAYS - 1) * 86400:
+                file.unlink()
 
 
 def _safe(handler: logging.Handler) -> logging.Handler:
@@ -76,9 +102,10 @@ def keep(logger: logging.Logger, program: str) -> logging.Handler | None:
     except OSError as error:
         logger.error("No log file is kept. Use a log folder that only this account may open: %s.", trace(error))
         return None
+    clear(FOLDER / f"{program}.log")
     # ponytail: one process for each file. On Windows a second one would keep the first from changing files.
-    file = _safe(RotatingFileHandler(FOLDER / f"{program}.log", maxBytes=MAX_BYTES, backupCount=OLDER_FILES,
-                                     encoding="utf-8", delay=True))
+    file = _safe(_File(FOLDER / f"{program}.log", maxBytes=MAX_BYTES, backupCount=OLDER_FILES, encoding="utf-8",
+                       delay=True))
     file.addFilter(_ours)
     logger.addHandler(file)
     return file

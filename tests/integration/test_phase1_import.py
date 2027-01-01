@@ -6,6 +6,7 @@ import json
 import secrets
 import sys
 import time
+from types import SimpleNamespace
 
 from hypothesis import HealthCheck, Phase, example, given, settings, strategies as st
 import pytest
@@ -42,8 +43,8 @@ FILES = st.lists(st.lists(LINES, min_size=1, max_size=12), min_size=1, max_size=
 LATER = [[(1, 1, ""), (3, 2, "")], [(1, 2, ""), (3, 1, "")], [(1, 3, "day"), (2, 1, "listing")]]
 
 
-@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
-def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, caplog):
+def made_up_imports(cluster, monkeypatch, tmp_path):
+    """Prepare two signed-in owners with sources, and give a test the means to import and to look."""
     _, api_env, migration_env, client, admin_env = cluster
     run(sys.executable, "-m", "alembic", "upgrade", "head", env=migration_env)
 
@@ -122,6 +123,15 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
     def refused(answer, status, code):
         assert (answer.status, answer.error and answer.error["code"]) == (status, code), answer.text
 
+    return SimpleNamespace(**locals())
+
+
+@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
+def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, caplog):
+    made = made_up_imports(cluster, monkeypatch, tmp_path)
+    client, admin_env, sql, value, tokens, visitor, upload, opened, counts, show, correct, confirm, kept, refused = (
+        getattr(made, name) for name in "client admin_env sql value tokens visitor upload opened counts show correct "
+                                        "confirm kept refused".split())
     pool = ThreadPoolExecutor(4)
     try:
         with serving():

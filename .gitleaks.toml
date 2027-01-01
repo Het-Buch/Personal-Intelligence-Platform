@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+# The public SHA-256 of age-keygen.exe in tools/phase1-runtime.json. The scanner takes it for a key because of the name.
+[[allowlists]]
+regexTarget = "secret"
+regexes = ['''^1549c7049be32695594bedd09bbd352a94b6013a9d5c43364f3c6cd7a09ab61c$''']

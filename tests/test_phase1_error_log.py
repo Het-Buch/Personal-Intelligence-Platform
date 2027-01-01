@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 import pytest
@@ -23,6 +24,7 @@ def kept(tmp_path, monkeypatch):
     """Log to this folder for one test, in files of 600 bytes."""
     monkeypatch.setattr(error_log, "FOLDER", tmp_path / "logs")
     monkeypatch.setattr(error_log, "MAX_BYTES", 600)
+    monkeypatch.setattr(error_log, "OLDER_FILES", 4)
     handlers = []
 
     def start():
@@ -149,6 +151,27 @@ def test_a_line_that_cannot_be_written_shows_no_private_text(kept, monkeypatch, 
     assert all((status, answer["error"]["code"]) == (500, "failed") for status, answer in answers)
     shown = "".join(capsys.readouterr())
     assert "A line of the log was lost: OSError at " in shown and SECRET not in shown
+
+
+def test_each_day_has_its_file_and_old_ones_go(kept, tmp_path):
+    day = 86400
+    folder = tmp_path / "logs"
+    folder.mkdir(mode=0o700)
+    for name, age in (("app.log.1", 12.9), ("app.log.2", 13.1), ("app.log.3", 20), ("runner.log.1", 20)):
+        (folder / name).write_text("old")
+        os.utime(folder / name, (time.time() - age * day,) * 2)
+    kept()  # A start removes old files of its own program only.
+    assert sorted(file.name for file in folder.iterdir()) == ["app.log.1", "runner.log.1"]
+    fail(ValueError())
+    fail(ValueError())
+    assert len((folder / "app.log").read_text().splitlines()) == 2 and not (folder / "app.log.2").exists()
+    first = (folder / "app.log").read_text().replace(time.strftime("%Y-%m-%d"), "2026-01-01")
+    main.log.handlers[-1].close()
+    (folder / "app.log").write_text(first)
+    os.utime(folder / "app.log.1", (time.time() - 13.1 * day,) * 2)
+    fail(ValueError())  # The first line of a new day starts a new file and removes what is too old by now.
+    assert len((folder / "app.log").read_text().splitlines()) == 1
+    assert (folder / "app.log.1").read_text() == first and not (folder / "app.log.2").exists()
 
 
 def test_a_log_that_cannot_be_written_changes_no_answer(kept, tmp_path):

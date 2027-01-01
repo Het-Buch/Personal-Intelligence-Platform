@@ -9,7 +9,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.exceptions import HTTPException
 import uvicorn
 
-from app import file_import, sign_in
+from app import file_import, privacy, sign_in
 from app.database import DatabasePolicyError, LOCAL_HOST, SIGN_IN_ROLE, create_database_engine, driver_summary
 from app.error_log import keep, show, trace
 from app.price_file import MAX_BYTES
@@ -58,6 +58,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 app.state.database_engine = app.state.sign_in_engine = None
 app.include_router(sign_in.router)
 app.include_router(file_import.router)
+app.include_router(privacy.router)
 
 
 def _refusal(request: Request) -> Refused | None:

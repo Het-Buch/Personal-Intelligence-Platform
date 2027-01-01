@@ -42,7 +42,8 @@ try {
     foreach ($package in @(
         @{ Pin = $pins.python; Folder = "cpython-$($pins.python.version)"; Paths = @() },
         @{ Pin = $pins.postgresql; Folder = "postgresql-$($pins.postgresql.version)"; Paths = @('pgsql/bin', 'pgsql/lib', 'pgsql/share') },
-        @{ Pin = $pins.gitleaks; Folder = "gitleaks-$($pins.gitleaks.version)"; Paths = @() }
+        @{ Pin = $pins.gitleaks; Folder = "gitleaks-$($pins.gitleaks.version)"; Paths = @() },
+        @{ Pin = $pins.age; Folder = "age-$($pins.age.version)"; Paths = @('age/age.exe', 'age/age-keygen.exe', 'age/LICENSE') }
     )) {
         $target = Join-Path $runtime $package.Folder
         if (-not (Test-Path -LiteralPath $target)) {

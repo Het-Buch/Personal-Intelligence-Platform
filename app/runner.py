@@ -211,12 +211,13 @@ def claim(engine) -> Lease | None:
 
 
 def sweep(engine) -> None:
-    """Return lost jobs to the queue, remake jobs of a passed authority, close what ended jobs left, make due jobs.
+    """Return lost jobs to the queue, remake jobs of a passed authority, close what ended jobs left, make due jobs,
+    remove old records.
 
     One routine that fails does not hold up the others or the queue.
     """
     for routine in ("runtime.recover_jobs()", "runtime.refresh_job()", "runtime.close_notices()",
-                    "runtime.dispatch_schedules()", "identity.clear_old_scopes()"):
+                    "runtime.dispatch_schedules()", "runtime.clear_old_records()", "identity.clear_old_scopes()"):
         try:
             for _ in range(MAX_REFRESHED):
                 with engine.begin() as connection:
