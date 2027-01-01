@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app import local_sink
 from app.database import WORKER_ROLE, create_database_engine
+from app.deletion import delete_sources
 from app.error_log import keep, show, trace
 
 
@@ -153,7 +154,9 @@ def local_delivery(lease: Lease, job: dict) -> tuple:
                     SELECT id, attempt_key, attempt_no FROM runtime.delivery WHERE outbox_id = o.id
                     ORDER BY attempt_no DESC LIMIT 1
                 ) AS d ON true WHERE o.id = %s
-            """, (notice,)).one()
+            """, (notice,)).one_or_none()
+            if found is None:  # The source of the receipt is being deleted.
+                raise CannotRun("no_receipt")
             state, attempt, key = found.state, found.attempt, found.attempt_key
             if state == "pending" and found.passed:
                 state = "suppressed"
@@ -212,12 +215,13 @@ def claim(engine) -> Lease | None:
 
 def sweep(engine) -> None:
     """Return lost jobs to the queue, remake jobs of a passed authority, close what ended jobs left, make due jobs,
-    remove old records.
+    remove old records and deleted sources.
 
     One routine that fails does not hold up the others or the queue.
     """
     for routine in ("runtime.recover_jobs()", "runtime.refresh_job()", "runtime.close_notices()",
-                    "runtime.dispatch_schedules()", "runtime.clear_old_records()", "identity.clear_old_scopes()"):
+                    "runtime.dispatch_schedules()", "runtime.clear_old_records()", "privacy.clear_ended_exports()",
+                    "identity.clear_old_scopes()"):
         try:
             for _ in range(MAX_REFRESHED):
                 with engine.begin() as connection:
@@ -227,6 +231,7 @@ def sweep(engine) -> None:
                     break
         except DBAPIError as error:
             log.error("%s failed: %s.", routine, trace(error))
+    delete_sources(engine, log)
 
 
 def work(lease: Lease) -> None:

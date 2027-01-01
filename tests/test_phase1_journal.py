@@ -1,0 +1,108 @@
+"""The journal keeps made-up deletions in order, sealed, and shows every gap."""
+
+import shutil
+import subprocess
+from uuid import uuid4
+
+import pytest
+
+from app import journal, secret_store
+from app.database import pinned
+
+
+JOURNAL, CUTOFF = uuid4(), "2027-01-01T12:00:00+05:30"
+SCOPE = uuid4(), uuid4()
+
+
+@pytest.fixture
+def keys(tmp_path, monkeypatch):
+    """Use a folder, a checkpoint name and a pair of keys for this test only."""
+    monkeypatch.setattr(journal, "FOLDER", tmp_path / "journal")
+    monkeypatch.setattr(journal, "LATEST", f"test/{uuid4()}")
+    made = []
+    for name in ("owner.txt", "other.txt"):
+        program = pinned("age", "age/age-keygen.exe")
+        subprocess.run([program, "-o", tmp_path / name], check=True, capture_output=True)
+        made += [tmp_path / name, subprocess.run([program, "-y", tmp_path / name], check=True, capture_output=True,
+                                                 text=True).stdout.strip()]
+    yield made
+    secret_store.remove(journal.LATEST)
+
+
+def fill(recipient, amount=3):
+    """Add this many entries and return what each was made from."""
+    prior, made = journal.START, []
+    for number in range(1, amount + 1):
+        made.append((JOURNAL, number, uuid4(), uuid4(), CUTOFF, prior, recipient))
+        prior = put(*made[-1])
+    return made
+
+
+def put(name, number, request, target, cutoff, prior, recipient):
+    return journal.add(journal.entry(name, number, request, *SCOPE, target, cutoff, prior), recipient)
+
+
+def refused(action, words):
+    with pytest.raises(journal.JournalError, match=words):
+        action()
+
+
+def test_entries_are_sealed_and_open_in_order(keys):
+    key, recipient, other, _ = keys
+    made = fill(recipient)
+    entries = journal.read(key, journal.latest())
+    assert [(one["number"], one["request"], one["target"]) for one in entries] == [
+        (number, str(request), str(target)) for _, number, request, target, *_ in made]
+    for file, (_, _, _, target, *_) in zip(sorted(journal.FOLDER.iterdir()), made, strict=True):
+        assert file.suffix == ".age" and str(target).encode() not in file.read_bytes()
+    refused(lambda: journal.read(other, journal.latest()), "cannot be opened")
+
+
+def test_every_gap_shows(keys):
+    """A journal that was cut is valid in itself. Only the checkpoint shows what is missing."""
+    key, recipient, *_ = keys
+    fill(recipient)
+    first, second, last = sorted(journal.FOLDER.iterdir())
+    mark = journal.latest()
+    refused(lambda: journal.read(key, None), "no checkpoint")
+    refused(lambda: journal.read(key, {**mark, "number": 2}), "end at its checkpoint")
+    refused(lambda: journal.read(key, {**mark, "journal": str(uuid4())}), "follow")
+    for file, words in ((last, "end at its checkpoint"), (second, "follow"), (first, "follow")):
+        kept = file.read_bytes()
+        file.unlink()
+        refused(lambda: journal.read(key, mark), words)
+        file.write_bytes(kept[:-1] + bytes([kept[-1] ^ 1]))
+        refused(lambda: journal.read(key, mark), "cannot be opened")
+        file.write_bytes(kept)
+    shutil.copy(last, last.with_name(last.name.replace("000000000003", "000000000004")))
+    refused(lambda: journal.read(key, mark), "follow")
+
+
+def test_a_repeat_after_a_crash_keeps_the_first_entry(keys, monkeypatch):
+    key, recipient, *_ = keys
+    made = fill(recipient, 2)
+    before = {file.name: file.read_bytes() for file in journal.FOLDER.iterdir()}
+    assert put(*made[-1]) == journal.latest()["digest"]  # All of it was done.
+    third = (JOURNAL, 3, uuid4(), uuid4(), CUTOFF, journal.latest()["digest"], recipient)
+    with monkeypatch.context() as patch:  # It stops between the file and the checkpoint.
+        patch.setattr(secret_store, "save", lambda *_: (_ for _ in ()).throw(OSError("stopped")))
+        with pytest.raises(OSError):
+            put(*third)
+    sealed = (journal.FOLDER / f"000000000003-{third[2]}.age").read_bytes()
+    refused(lambda: put(*third[:2], uuid4(), *third[3:]), "ahead of its checkpoint")
+    put(*third)
+    assert (journal.FOLDER / f"000000000003-{third[2]}.age").read_bytes() == sealed
+    assert all((journal.FOLDER / name).read_bytes() == content for name, content in before.items())
+    assert len(journal.read(key, journal.latest())) == 3 and not list(journal.FOLDER.glob("*.draft"))
+
+
+def test_only_the_next_entry_and_a_plain_key_are_taken(keys):
+    _, recipient, *_ = keys
+    (_, _, request, target, _, _, _), = fill(recipient, 1)
+    prior = journal.latest()["digest"]
+    for number, before, where in ((3, prior, JOURNAL), (2, journal.START, JOURNAL), (2, prior, uuid4()),
+                                  (1, journal.START, JOURNAL)):
+        refused(lambda: put(where, number, uuid4(), target, CUTOFF, before, recipient), "follow")
+    for key in ("", "ssh-ed25519 AAAA", recipient.upper(), recipient + "\n", "age1tag1" + "q" * 54):
+        refused(lambda: put(JOURNAL, 2, request, target, CUTOFF, prior, key), "public key")
+    assert len(list(journal.FOLDER.iterdir())) == 1

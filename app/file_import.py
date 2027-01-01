@@ -135,7 +135,8 @@ def _source(connection, source_id: UUID, lock: str = "") -> dict:
 
 def _batch(connection, import_id: UUID, lock: bool = False) -> dict:
     """Return the import. With a lock, take the source first, so that two imports of one source take turns."""
-    read = "SELECT id, source_id, rights_revision, preview_revision, state FROM ingest.batch WHERE id = %(id)s"
+    read = ("SELECT id, source_id, rights_revision, preview_revision, state FROM ingest.batch AS b WHERE id = %(id)s "
+            "AND EXISTS (SELECT FROM ingest.source AS s WHERE s.id = b.source_id AND s.rights_state <> 'deleted')")
     batch = _row(connection, read, {"id": import_id})
     if lock:
         source = _source(connection, batch["source_id"], "FOR NO KEY UPDATE")

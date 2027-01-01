@@ -737,22 +737,23 @@ def test_identity_owner_scope(cluster):
         "identity.membership": f"{locked} {add} identity_lock identity_read",
         "identity.owner_setting": f"{add} scope_read", "identity.session": f"{locked} identity_all",
         "identity.setup_approval": "identity_all",
-        "identity.transaction_scope": "binder_add binder_clear binder_read binder_read_old",
+        "identity.transaction_scope": "binder_add binder_clear binder_read binder_read_old clean_read purge",
         "identity.workspace": f"binder_read {add}",
         "policy.control": f"{locked} {add} identity_change identity_read scope_read",
         'policy."grant"': locked,
-        "runtime.attempt": "dispatch_read lease_add lease_change lease_read recover_change",
+        "runtime.attempt": "clean_read dispatch_read lease_add lease_change lease_read purge recover_change",
         "runtime.audit_event": f"dispatch_add {add} scope_add",
-        "runtime.delivery": "close_change close_read lease_add lease_change lease_read",
-        "runtime.job": f"{locked} claim_change claim_read dispatch_add dispatch_read lease_add lease_change lease_read "
-                       "recover_change refresh_add refresh_cancel scope_add scope_read",
-        "runtime.mutation_key": "clean clean_read scope_add scope_read", "privacy.request": "scope_add scope_read",
-        "runtime.outbox": "close_change close_read lease_add lease_change lease_read",
+        "runtime.delivery": "clean_read close_change close_read lease_add lease_change lease_read purge",
+        "runtime.job": f"{locked} claim_change claim_read clean_cancel clean_read dispatch_add dispatch_read lease_add "
+                       "lease_change lease_read purge recover_change refresh_add refresh_cancel scope_add scope_read",
+        "runtime.mutation_key": "clean clean_read purge scope_add scope_read", "privacy.deletion_record": "clean_add clean_change clean_read",
+        "privacy.request": "clean_move clean_read purge scope_add scope_read",
+        "runtime.outbox": "clean_read close_change close_read lease_add lease_change lease_read purge",
         "runtime.schedule": "binder_read dispatch_change dispatch_read",
-        "evidence.observation": "scope_add scope_read", "ingest.artifact": "",
-        "ingest.batch": "clean clean_lock clean_read scope_add scope_change scope_read",
-        "ingest.preview_row": "clean clean_read scope_add scope_change scope_read",
-        "ingest.receipt": "lease_read scope_add scope_read", "ingest.source": "scope_lock scope_read",
+        "evidence.observation": "clean_read purge scope_add scope_read", "ingest.artifact": "",
+        "ingest.batch": "clean clean_lock clean_read purge scope_add scope_change scope_read",
+        "ingest.preview_row": "clean clean_read purge scope_add scope_change scope_read",
+        "ingest.receipt": "clean_read lease_read purge scope_add scope_read", "ingest.source": "clean_read scope_delete scope_lock scope_read",
     }.items())
     # These are all the rights of every role except the owner, on tables, columns, routines and schemas.
     rights = sql("""
@@ -783,6 +784,9 @@ def test_identity_owner_scope(cluster):
         "clear_attempt", "create_first_owner", "finish_recovery", "open_recovery", "open_setup", "recovery_account",
         "reserve_attempt", "secret_is_linked", "set_account_state", "setup_is_approved", "setup_is_open",
         "sound_clock")]
+    deleting = [f"privacy.{name}" for name in (
+        "cancel_source", "clear_ended_exports", "keep_digest", "number_entry", "purge_source", "set_recorded",
+        "waiting_deletions")]
     sign_in = [f"identity.{name}" for name in (
         "count_code_try", "end_session", "finish_sign_in", "open_challenge", "set_automation", "sign_in_account",
         "touch_session")]
@@ -819,7 +823,7 @@ def test_identity_owner_scope(cluster):
                      "actor_kind actor_ref correlation_id id outcome owner_id use_case workspace_id"),
         ],
         ("pip_api", "USAGE"): ["evidence", "identity", "ingest", "policy", "privacy", "runtime"],
-        ("pip_worker", "USAGE"): ["identity", "ingest", "runtime"],
+        ("pip_worker", "USAGE"): ["identity", "ingest", "privacy", "runtime"],
         ("pip_job_claimer", "USAGE"): ["identity", "runtime"],
         ("pip_job_claimer", "EXECUTE"): ["identity.job_may_run", "runtime.claim_job"],
         ("pip_job_claimer", "SELECT"): columns("runtime.job", "attempts due_at id kind lease_token priority state"),
@@ -853,7 +857,7 @@ def test_identity_owner_scope(cluster):
             *columns("runtime.attempt", "finished_at outcome reason_code")],
         ("pip_scope_binder", "USAGE"): ["identity", "policy", "runtime"],
         ("pip_api", "EXECUTE"): [*readers, "identity.bind_session", "identity.scope_has_fresh_proof"],
-        ("pip_worker", "EXECUTE"): [*readers, "identity.bind_job", "identity.clear_old_scopes", "runtime.claim_job",
+        ("pip_worker", "EXECUTE"): [*readers, *deleting, "ingest.source_is_open", "identity.bind_job", "identity.clear_old_scopes", "runtime.claim_job",
                                     "runtime.clear_old_records", "runtime.close_notices", "runtime.dispatch_schedules", "runtime.recover_jobs", "runtime.refresh_job"],
         ("pip_scope_binder", "EXECUTE"): [*readers, "identity.bind_job", "identity.bind_session",
                                           "identity.clear_old_scopes", "identity.job_may_run",
@@ -870,18 +874,34 @@ def test_identity_owner_scope(cluster):
             *columns("ingest.preview_row", "batch_id owner_id proposed reason revision row_no state workspace_id"),
             *columns("evidence.observation", "available_at content_hash effective_at id owner_id payload prior_id quality "
                      "revision rights_revision source_id source_item subject_key subject_kind workspace_id"),
-            *columns("privacy.request", "kind scope_token"),
+            *columns("privacy.request", "kind scope_token state"),
         ],
-        ("pip_record_cleaner", "USAGE"): ["ingest", "runtime"],
-        ("pip_record_cleaner", "EXECUTE"): ["runtime.clear_old_records"],
+        ("pip_record_cleaner", "USAGE"): ["evidence", "identity", "ingest", "privacy", "runtime"],
+        ("pip_record_cleaner", "EXECUTE"): ["ingest.source_is_open", "runtime.clear_old_records", *deleting],
         ("pip_record_cleaner", "SELECT"): [
-            *columns("ingest.batch", "created_at id owner_id state workspace_id"),
-            *columns("ingest.preview_row", "batch_id created_at owner_id workspace_id"),
-            *columns("runtime.mutation_key", "expires_at id")],
-        ("pip_record_cleaner", "UPDATE"): ["ingest.batch.id"],
-        ("pip_record_cleaner", "DELETE"): ["ingest.batch", "ingest.preview_row", "runtime.mutation_key"],
+            *columns("ingest.source", "id rights_state"),
+            *columns("ingest.batch", "created_at id owner_id source_id state workspace_id"),
+            *columns("ingest.preview_row", "batch_id created_at id owner_id workspace_id"),
+            *columns("ingest.receipt", "batch_id id job_id owner_id workspace_id"),
+            *columns("evidence.observation", "id owner_id revision source_id workspace_id"),
+            *columns("runtime.mutation_key", "expires_at id receipt_ref"),
+            *columns("runtime.outbox", "id payload_ref"), *columns("runtime.delivery", "attempt_key outbox_id"),
+            *columns("runtime.job", "id input owner_id state workspace_id"), "runtime.attempt.job_id",
+            "identity.transaction_scope.job_id",
+            *columns("privacy.request", "confirmed_at expires_at id kind owner_id scope_token state workspace_id"),
+            *columns("privacy.deletion_record", "cutoff digest journal_id journal_seq prior_digest request_id")],
+        ("pip_record_cleaner", "INSERT"): columns(
+            "privacy.deletion_record", "cutoff journal_id journal_seq owner_id prior_digest request_id target_token "
+                                       "workspace_id"),
+        ("pip_record_cleaner", "UPDATE"): [
+            "ingest.batch.id", "privacy.request.state", *columns("privacy.deletion_record", "completed_at digest"),
+            *columns("runtime.job", "lease_expires_at lease_proof_hash state")],
+        ("pip_record_cleaner", "DELETE"): [
+            "evidence.observation", "identity.transaction_scope", "ingest.batch", "ingest.preview_row",
+            "ingest.receipt", "privacy.request", "runtime.attempt", "runtime.delivery", "runtime.job",
+            "runtime.mutation_key", "runtime.outbox"],
         ("pip_api", "UPDATE"): [
-            "ingest.source.id", "ingest.preview_row.receipt_id", *columns("ingest.batch", "preview_revision state")],
+            *columns("ingest.source", "id rights_state"), "ingest.preview_row.receipt_id", *columns("ingest.batch", "preview_revision state")],
         ("pip_worker", "INSERT"): [
             *audit, *columns("runtime.attempt", "job_id lease_token"), *columns("runtime.job", queued),
             *columns("runtime.outbox", "consumer event_key id payload_ref purpose result_revision"),
@@ -896,12 +916,12 @@ def test_identity_owner_scope(cluster):
             "identity.owner_setting", "policy.control.revision", "policy.control.stopped", "evidence.observation", "ingest.batch", "ingest.preview_row", "ingest.receipt",
             "ingest.source", *columns("runtime.job", "attempts created_at due_at id kind period_key state"),
             *columns("runtime.mutation_key", "client_key operation request_digest"),
-            *columns("privacy.request", "confirmed_at expires_at id kind scope_token")],
+            *columns("privacy.request", "confirmed_at expires_at id kind scope_token state")],
         ("pip_worker", "SELECT"): [
             "identity.owner_setting",
             *columns("runtime.attempt", "finished_at job_id lease_token"),
             *columns("runtime.job", "attempts id input input_revision lease_expires_at lease_token period_key state"),
-            "ingest.receipt.committed_count",
+            *columns("ingest.receipt", "batch_id committed_count"),
             *columns("runtime.outbox", "expires_at id privacy_generation state"),
             *columns("runtime.delivery", "attempt_key attempt_no id outbox_id state"),
         ],

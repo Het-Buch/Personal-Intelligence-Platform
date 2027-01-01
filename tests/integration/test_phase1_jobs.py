@@ -443,7 +443,9 @@ def test_job_claim_run_and_recover(cluster, monkeypatch, caplog, tmp_path):
         with held(client, admin_env, sql, "LOCK TABLE ingest.receipt IN ACCESS EXCLUSIVE MODE"):
             process = start()
             try:
-                wait_for(sql, "wait_event_type = 'Lock' AND usename = 'pip_worker'", 40)
+                # The first sweep looks at receipts too and gives up after a while. Wait for the job itself.
+                wait_for(sql, "wait_event_type = 'Lock' AND usename = 'pip_worker' "
+                              "AND query LIKE '%committed_count%'", 40)
             finally:
                 process.kill()
                 process.wait()

@@ -50,20 +50,26 @@ def require_server_version(version: int) -> None:
 
 
 @cache
+def pinned(tool: str, relative: str) -> Path:
+    """Return a file of a pinned tool in the workspace, after a check of its content."""
+    pin = json.loads((ROOT / "tools/phase1-runtime.json").read_text(encoding="utf-8"))[tool]
+    path = ROOT / ".work/phase1-runtime" / f"{tool}-{pin['version']}" / relative
+    if not path.is_file():
+        raise RuntimeError(f"Run tools/bootstrap-phase1.ps1 to provision the checked {path.name}.")
+    with path.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != pin["files"][relative].lower():
+            raise RuntimeError(f"The hash of the workspace {path.name} does not match its runtime pin.")
+    return path
+
+
+@cache
 def load_driver():
     """Load the checked workspace client in a fresh process before database work."""
     if "psycopg" in sys.modules:
         raise RuntimeError("Psycopg was loaded before the workspace libpq check.")
 
-    pins = json.loads((ROOT / "tools/phase1-runtime.json").read_text(encoding="utf-8"))
-    pin = pins["postgresql"]
-    relative = "pgsql/bin/libpq.dll"
-    library = ROOT / ".work/phase1-runtime" / f"postgresql-{pin['version']}" / relative
-    if not library.is_file():
-        raise RuntimeError("Run tools/bootstrap-phase1.ps1 to provision the checked libpq.")
-    with library.open("rb") as stream:
-        if file_digest(stream, "sha256").hexdigest() != pin["files"][relative].lower():
-            raise RuntimeError("The workspace libpq hash does not match its runtime pin.")
+    library = pinned("postgresql", "pgsql/bin/libpq.dll")
+    version = json.loads((ROOT / "tools/phase1-runtime.json").read_text(encoding="utf-8"))["postgresql"]["version_num"]
 
     previous_path = os.environ.get("PATH")
     previous_impl = os.environ.get("PSYCOPG_IMPL")
@@ -88,7 +94,7 @@ def load_driver():
     if (
         loaded_paths != {library.resolve()}
         or psycopg.pq.__impl__ != "python"
-        or psycopg.pq.version() != pin["version_num"]
+        or psycopg.pq.version() != version
     ):
         raise RuntimeError("Psycopg loaded an unqualified implementation or libpq version.")
     return psycopg, library
