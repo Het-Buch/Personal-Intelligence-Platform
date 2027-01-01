@@ -106,6 +106,11 @@ def test_a_backup_opens_in_a_closed_server(made, tmp_path):
         assert connection.execute("SELECT count(*) FROM pg_roles WHERE rolname = ANY (%s) AND NOT rolcanlogin",
                                   (LOGIN_ROLES,)).fetchone() == (len(LOGIN_ROLES),)
         assert made.kept() == 10
+        # A second restore into the same folder is refused, and the first one goes on.
+        with pytest.raises(backup.BackupError, match="does not exist yet"):
+            backup.restore(manifest, made.key, tmp_path / "restored", PORT, made.password)
+        assert connection.execute("SELECT count(*) FROM evidence.observation").fetchone() == (10,)
+        assert (tmp_path / "restored" / "data" / "PG_VERSION").exists()
     assert_port_closed(PORT)
 
     # A folder belongs to the restore that made it. Another one is refused and leaves what is in it, also when empty.
@@ -229,7 +234,19 @@ def test_a_restore_repeats_deletions_and_ends_authority(made, monkeypatch, tmp_p
     made.new_laptop()
     assert backup.trust(made.copy) == (6, [manifest.name.removesuffix(".manifest.age")])
     assert journal.latest() == newest
-    backup.restore(manifest, made.key, tmp_path / "restored", PORT, made.password)
+    ended, held = backup.END_AUTHORITY, []
+
+    def last_steps():
+        """The journal is still held at the last statement before the restore is kept."""
+        yield from ended
+        with pytest.raises(TimeoutError), secret_store.alone(journal.FOLDER.with_name("journal.lock"), 0.2):
+            pass
+        held.append(True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "END_AUTHORITY", last_steps())
+        backup.restore(manifest, made.key, tmp_path / "restored", PORT, made.password)
+    assert held == [True]
     assert_port_closed(PORT)
     with backup.server(tmp_path / "restored", PORT), backup.connect(
             PORT, SYNTHETIC_DATABASE, backup.OPERATOR, made.password) as connection:

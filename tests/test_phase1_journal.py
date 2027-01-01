@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from app import journal, runner, secret_store
+from app import backup, journal, runner, secret_store
 from app.database import pinned
 
 
@@ -137,6 +137,50 @@ def test_the_copy_never_goes_back(keys, tmp_path, monkeypatch):
     refused(journal.publish, "newer, or it belongs")
     with journal.writing(), pytest.raises(TimeoutError), secret_store.alone(tmp_path / "journal.lock", 0.2):
         pass
+
+
+def test_a_copy_is_trusted_whole_or_not_at_all(keys, tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, "TRUSTED", f"{journal.LATEST}/{{}}")
+    first, second = (f"2027010{day}T100000Z-{uuid4()}" for day in (1, 2))
+    mark = {"journal": str(JOURNAL), "number": 2, "digest": "a" * 64}
+    one, two = {"backup": first, "digest": "b" * 64}, {"backup": second, "digest": "c" * 64}
+
+    def copy(newest, *backups):
+        place = tmp_path / str(uuid4())
+        place.mkdir()
+        for name, content in ((journal.COPY, newest), *((f"{made['backup']}.json", made) for made in backups)):
+            (place / name).write_text(json.dumps(content))
+        return place
+
+    def known():
+        found = [journal.latest()]
+        for name in (first, second):
+            try:
+                found.append(secret_store.load(backup.TRUSTED.format(name)).decode())
+            except LookupError:
+                found.append(None)
+        return found
+
+    try:
+        assert backup.trust(copy(journal.NOTHING)) == (0, []) and known() == [journal.NOTHING, None, None]
+        assert backup.trust(copy(mark, one)) == (2, [first]) and known() == [mark, "b" * 64, None]
+        assert backup.trust(copy(mark, one)) == (2, [first])
+        for newest, old in ((journal.NOTHING, one), ({**mark, "number": 1}, one), ({**mark, "digest": "d" * 64}, one),
+                            ({**mark, "journal": str(uuid4()), "number": 3}, one), ({**mark, "number": "3"}, one),
+                            ({**mark, "number": 3, "more": 1}, one), ([], one),
+                            ({**mark, "number": 3}, {**one, "digest": "d" * 64}),
+                            ({**mark, "number": 3}, {**one, "digest": "short"})):
+            with pytest.raises(backup.BackupError):  # The second backup is good, and still nothing of this is kept.
+                backup.trust(copy(newest, two, old))
+            assert known() == [mark, "b" * 64, None]
+        place = copy({**mark, "number": 3}, two)
+        (place / f"{second}.json").rename(place / f"{first}.json")
+        with pytest.raises(backup.BackupError):
+            backup.trust(place)
+        assert known() == [mark, "b" * 64, None]
+    finally:
+        for name in (first, second):
+            secret_store.remove(backup.TRUSTED.format(name))
 
 
 def test_an_old_or_missing_backup_is_named(monkeypatch, caplog):

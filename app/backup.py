@@ -10,6 +10,7 @@ import json
 import os
 from getpass import getpass
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess  # nosec B404
@@ -25,6 +26,7 @@ from app.runner import NEWEST_BACKUP
 
 BIN = "pgsql/bin"
 OPERATOR = "pip_operator"  # The administrator of a restored server.
+ID, DIGEST = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", '"[0-9a-f]{64}"'
 TRUSTED = "backup/{}"  # The digest of each kept manifest. Anyone with the public key could seal a false one.
 # Every owner, right, rule, trigger and routine, in one order. A restore must give the same text.
 RULES = """
@@ -361,30 +363,55 @@ def restore(manifest: Path, key_file: Path, folder: Path, port: int, password: s
     password, and the owner signs in by recovery.
     """
     with restored(manifest, key_file, folder, port, password) as (connection, said):
-        entries = _journal(key_file, said["deletion"])
-        with connection.transaction():
-            _replay(connection, entries)
+        # No deletion can join the journal until the restore has kept all of them. The runner tries again later.
+        with journal.writing(), connection.transaction():
+            _replay(connection, _journal(key_file, said["deletion"]))
             for statement in END_AUTHORITY:
                 connection.execute(statement)
 
 
+def _copied(file: Path, **shapes: str) -> dict:
+    """Read one record of the copy. It has these names only, each with a value of this form."""
+    try:
+        said = json.loads(file.read_bytes())
+        if said.keys() == shapes.keys() and all(re.fullmatch(shapes[name], json.dumps(said[name])) for name in said):
+            return said
+    except FileNotFoundError:
+        raise BackupError("The copy does not say where the journal ends.") from None
+    except (ValueError, AttributeError):
+        pass
+    raise BackupError(f"{file.name} is not a record of a copy.")
+
+
 def trust(folder: Path) -> tuple[int, list[str]]:
-    """Take the copy from the other disk on a new laptop. Never go back to an older end of the journal.
+    """Take the copy from the other disk on a new laptop, all of it or nothing. It never replaces what is known here.
 
     Windows knows the files of another laptop by a foreign owner, so nothing here can prove who wrote them. The owner
     has kept the disk and compares the number and the names.
     """
-    try:
-        newest = json.loads((folder / journal.COPY).read_bytes())
-    except FileNotFoundError:
-        raise BackupError("The copy does not say where the journal ends.") from None
-    known = journal.latest() or journal.NOTHING
-    if newest["number"] > known["number"]:
+    with journal.writing():
+        newest = _copied(folder / journal.COPY, journal=f'null|"{ID}"', number="0|[1-9][0-9]*", digest=DIGEST)
+        known = journal.latest()
+        if (newest["number"] == 0) != (newest == journal.NOTHING) or known and known != newest and (
+                newest["number"] <= known["number"] or known["journal"] not in (None, newest["journal"])):
+            raise BackupError("The copy is older than what is known here, or it belongs to another journal.")
+        backups = {}
+        for file in folder.glob("*.json"):
+            if file.name != journal.COPY:
+                one = _copied(file, backup=f'"[0-9]{{8}}T[0-9]{{6}}Z-{ID}"', digest=DIGEST)
+                if file.stem != one["backup"]:
+                    raise BackupError(f"{file.name} names another backup.")
+                backups[one["backup"]] = one["digest"]
+        for name, digest in backups.items():
+            try:
+                if secret_store.load(TRUSTED.format(name)).decode() != digest:
+                    raise BackupError(f"The copy contradicts what is known here about {name}.")
+            except LookupError:
+                continue
         secret_store.save(journal.LATEST, journal.text_of(newest))
-    backups = [json.loads(file.read_bytes()) for file in folder.glob("*.json") if file.name != journal.COPY]
-    for one in backups:
-        secret_store.save(TRUSTED.format(one["backup"]), one["digest"].encode())
-    return max(newest["number"], known["number"]), sorted(one["backup"] for one in backups)
+        for name, digest in backups.items():
+            secret_store.save(TRUSTED.format(name), digest.encode())
+    return newest["number"], sorted(backups)
 
 
 def main(arguments: list[str], ask=getpass, show=print) -> int:
