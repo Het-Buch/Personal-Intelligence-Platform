@@ -13,13 +13,15 @@ import subprocess  # nosec B404
 from uuid import UUID, uuid4
 
 from app import secret_store
-from app.database import pinned
+from app.database import command
 from app.error_log import LOCAL, private_folder
 
 
 FOLDER = Path(os.environ.get("PIP_JOURNAL_FOLDER") or LOCAL / "journal")
 LATEST = "journal/latest"  # The newest entry, kept by Windows and not beside the journal.
+COPY = "journal.json"
 START = "0" * 64
+NOTHING = {"journal": None, "number": 0, "digest": START}
 RECIPIENT = re.compile("age1[02-9ac-hj-np-z]{58}")  # A plain public key. No plugin and no key of another kind.
 NAME = re.compile(r"([0-9]{12})-([0-9a-f-]{36})\.age")
 
@@ -29,9 +31,7 @@ class JournalError(RuntimeError):
 
 
 def _age(*arguments, **options) -> subprocess.CompletedProcess:
-    # It gets none of our settings, because the passwords of the database are among them.
-    return subprocess.run([pinned("age", "age/age.exe"), *arguments], timeout=60,  # nosec B603
-                          env={"SYSTEMROOT": os.environ["SYSTEMROOT"]}, **options)
+    return subprocess.run(**command("age", "age/age.exe", *arguments), timeout=60, **options)  # nosec B603
 
 
 def text_of(made: dict) -> bytes:
@@ -48,6 +48,26 @@ def latest() -> dict | None:
         return json.loads(secret_store.load(LATEST))
     except LookupError:
         return None
+
+
+def copy_out(name: str, made: dict) -> bool:
+    """Keep what a restore trusts in a folder on another disk too. False means that no such folder is set.
+
+    It is not secret, but nobody else may change it.
+    """
+    place = os.environ.get("PIP_CHECKPOINT_FOLDER")
+    if not place:
+        return False
+    private_folder(Path(place), "*.json")
+    final, draft = Path(place) / name, Path(place) / f"{uuid4()}.draft"
+    try:
+        with draft.open("xb") as file:
+            file.write(text_of(made))
+            os.fsync(file.fileno())
+        os.replace(draft, final)
+    finally:
+        draft.unlink(missing_ok=True)
+    return True
 
 
 def entry(journal: UUID, number: int, request: UUID, owner: UUID, workspace: UUID, target: UUID, cutoff: str,

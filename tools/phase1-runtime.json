@@ -15,7 +15,11 @@
     "sha256": "a8cc32b7b87f849fe02f53a07a08f5f3fea1941bd607d347f1454e0502806a08",
     "files": {
       "pgsql/bin/postgres.exe": "5add888b6226f47f8d9f33993eb85dc1131844fc8acd0ffb261d4a5482dc472c",
-      "pgsql/bin/libpq.dll": "a443a5e6fea650de4640de3afb0aa4d167304c9ea87de40cefc274aad4e9e39b"
+      "pgsql/bin/libpq.dll": "a443a5e6fea650de4640de3afb0aa4d167304c9ea87de40cefc274aad4e9e39b",
+      "pgsql/bin/initdb.exe": "b38ead7c99f2a118f7b3cc8476fef6ffb8036701f23172194703659470d7f4de",
+      "pgsql/bin/pg_ctl.exe": "8e0765a8c6261363febec1e8223b2459681b4f195c8980e6ce1417b7171d39c1",
+      "pgsql/bin/pg_dump.exe": "44af4a2db82ef381524990da57d9fd34e680c5f71e28a3836076aac8a5f8529a",
+      "pgsql/bin/pg_restore.exe": "b0fae58ca028bf4e291b7708e5ab8144f1fc2c75154e5eaf0b025c1dab8785e3"
     }
   },
   "gitleaks": {

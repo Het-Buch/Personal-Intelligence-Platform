@@ -16,6 +16,7 @@ MIGRATION_ROLE = "pip_migrator"
 SETUP_ROLE = "pip_setup"
 SIGN_IN_ROLE = "pip_sign_in"
 WORKER_ROLE = "pip_worker"
+BACKUP_ROLE = "pip_backup"  # It may read everything, so create_database_engine() never opens it.
 PASSWORD_KEYS = {
     API_ROLE: "PIP_PHASE1_DB_PASSWORD",
     MIGRATION_ROLE: "PIP_PHASE1_MIGRATION_PASSWORD",
@@ -30,6 +31,11 @@ JOB_CLAIMER = "pip_job_claimer"
 SCHEDULE_DISPATCHER = "pip_schedule_dispatcher"
 RECORD_CLEANER = "pip_record_cleaner"
 FIXED_ROLES = [SCHEMA_OWNER, SCOPE_BINDER, IDENTITY_OWNER, JOB_CLAIMER, SCHEDULE_DISPATCHER, RECORD_CLEANER]
+LOGIN_ROLES = [API_ROLE, SIGN_IN_ROLE, WORKER_ROLE, SETUP_ROLE, MIGRATION_ROLE, BACKUP_ROLE]
+# A new server starts with these. No login is open until the operator gives it a password.
+ROLE_SCRIPT = "".join(f"CREATE ROLE {role} NOLOGIN; " for role in LOGIN_ROLES + FIXED_ROLES) + (
+    f"ALTER ROLE {BACKUP_ROLE} BYPASSRLS; REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC; "
+    f"GRANT {', '.join(FIXED_ROLES)} TO {MIGRATION_ROLE} WITH INHERIT FALSE, SET TRUE;")
 TEST_PORTS = {3000, 5000, 8000, 8080, 5432}
 
 
@@ -60,6 +66,12 @@ def pinned(tool: str, relative: str) -> Path:
         if file_digest(stream, "sha256").hexdigest() != pin["files"][relative].lower():
             raise RuntimeError(f"The hash of the workspace {path.name} does not match its runtime pin.")
     return path
+
+
+def command(tool: str, relative: str, *arguments, **settings) -> dict:
+    """Say how to start a pinned program. It gets only the settings named here, because ours hold passwords."""
+    windows = {name: os.environ[name] for name in ("SYSTEMROOT", "COMSPEC")}  # initdb starts its helpers in a shell.
+    return {"args": [pinned(tool, relative), *arguments], "env": {**windows, **settings}}
 
 
 @cache

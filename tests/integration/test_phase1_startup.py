@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from app import credentials, secret_store, setup
-from app.database import DatabasePolicyError, FIXED_ROLES, SETUP_ROLE, create_database_engine
+from app.database import DatabasePolicyError, FIXED_ROLES, ROLE_SCRIPT, SETUP_ROLE, create_database_engine
 from app.sign_in import SESSION
 
 
@@ -182,23 +182,17 @@ def cluster(request, tmp_path):
         run(
             *client,
             input_text=f"""
-                CREATE ROLE pip_api LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{api_password}';
-                CREATE ROLE pip_sign_in LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{sign_in_password}';
-                CREATE ROLE pip_worker LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{worker_password}';
-                CREATE ROLE pip_setup LOGIN NOSUPERUSER NOBYPASSRLS;
-                CREATE ROLE pip_migrator LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{migration_password}';
-                CREATE ROLE pip_schema_owner NOLOGIN;
-                CREATE ROLE pip_scope_binder NOLOGIN;
-                CREATE ROLE pip_identity NOLOGIN;
-                CREATE ROLE pip_job_claimer NOLOGIN;
-                CREATE ROLE pip_schedule_dispatcher NOLOGIN;
-                CREATE ROLE pip_record_cleaner NOLOGIN;
-                GRANT pip_schema_owner, pip_scope_binder, pip_identity, pip_job_claimer, pip_schedule_dispatcher,
-                    pip_record_cleaner TO pip_migrator WITH INHERIT FALSE, SET TRUE;
+                {ROLE_SCRIPT}
+                ALTER ROLE pip_api LOGIN PASSWORD '{api_password}';
+                ALTER ROLE pip_sign_in LOGIN PASSWORD '{sign_in_password}';
+                ALTER ROLE pip_worker LOGIN PASSWORD '{worker_password}';
+                ALTER ROLE pip_setup LOGIN;
+                ALTER ROLE pip_migrator LOGIN PASSWORD '{migration_password}';
                 CREATE DATABASE {DATABASE} OWNER pip_schema_owner TEMPLATE template0
                     LOCALE_PROVIDER icu ICU_LOCALE 'tr-TR';
                 REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC;
-                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_sign_in, pip_worker, pip_setup, pip_migrator;
+                GRANT CONNECT ON DATABASE {DATABASE} TO pip_api, pip_sign_in, pip_worker, pip_setup, pip_migrator,
+                    pip_backup;
             """,
             env=admin_env,
         )
@@ -823,6 +817,8 @@ def test_identity_owner_scope(cluster):
                      "actor_kind actor_ref correlation_id id outcome owner_id use_case workspace_id"),
         ],
         ("pip_api", "USAGE"): ["evidence", "identity", "ingest", "policy", "privacy", "runtime"],
+        ("pip_backup", "USAGE"): ["evidence", "identity", "ingest", "policy", "privacy", "runtime"],
+        ("pip_backup", "SELECT"): [line.split("|")[0] for line in tables],  # Everything, and nothing but reading.
         ("pip_worker", "USAGE"): ["identity", "ingest", "privacy", "runtime"],
         ("pip_job_claimer", "USAGE"): ["identity", "runtime"],
         ("pip_job_claimer", "EXECUTE"): ["identity.job_may_run", "runtime.claim_job"],

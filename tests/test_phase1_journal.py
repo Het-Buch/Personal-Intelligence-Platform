@@ -1,12 +1,13 @@
 """The journal keeps made-up deletions in order, sealed, and shows every gap."""
 
+from datetime import UTC, datetime, timedelta
 import shutil
 import subprocess
 from uuid import uuid4
 
 import pytest
 
-from app import journal, secret_store
+from app import journal, runner, secret_store
 from app.database import pinned
 
 
@@ -106,3 +107,18 @@ def test_only_the_next_entry_and_a_plain_key_are_taken(keys):
     for key in ("", "ssh-ed25519 AAAA", recipient.upper(), recipient + "\n", "age1tag1" + "q" * 54):
         refused(lambda: put(JOURNAL, 2, request, target, CUTOFF, prior, key), "public key")
     assert len(list(journal.FOLDER.iterdir())) == 1
+
+
+def test_an_old_or_missing_backup_is_named(monkeypatch, caplog):
+    def load(_):
+        if made is None:
+            raise LookupError
+        return made.isoformat().encode()
+
+    monkeypatch.setattr(secret_store, "load", load)
+    for hour, (age, warned) in enumerate(((None, 1), (25, 1), (23, 0))):
+        made = age and datetime.now(UTC) - timedelta(hours=age)
+        caplog.clear()
+        for _ in range(3):  # It is said once in an hour.
+            runner.look_at_backup(f"test {hour}")
+        assert caplog.text.count("no backup of the last 24 hours") == warned

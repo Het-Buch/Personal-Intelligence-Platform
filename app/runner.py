@@ -1,6 +1,8 @@
 """Run one job at a time. Every read and write first proves the lease of the job."""
 
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from hashlib import sha256
 import json
 import logging
@@ -13,7 +15,7 @@ from uuid import uuid4
 
 from sqlalchemy.exc import DBAPIError
 
-from app import local_sink
+from app import local_sink, secret_store
 from app.database import WORKER_ROLE, create_database_engine
 from app.deletion import delete_sources
 from app.error_log import keep, show, trace
@@ -21,6 +23,7 @@ from app.error_log import keep, show, trace
 
 MAX_ATTEMPTS = 3
 MAX_SENDS = 3
+NEWEST_BACKUP = "backup/newest"
 DONE = "done", "done", None
 RENEW_SECONDS = 20
 LOOK_SECONDS = 10
@@ -292,12 +295,27 @@ def run_next(engine) -> bool:
     return True
 
 
+@lru_cache(1)
+def look_at_backup(hour: str) -> None:
+    """Warn at most once in an hour when the newest backup is a day old, or there is none."""
+    try:
+        made = datetime.fromisoformat(secret_store.load(NEWEST_BACKUP).decode())
+    except LookupError:
+        made = datetime.min.replace(tzinfo=UTC)
+    except Exception as error:  # Windows has an error type of its own. The jobs go on without this.
+        log.error("The time of the newest backup cannot be read: %s.", trace(error))
+        return
+    if datetime.now(UTC) - made > timedelta(hours=24):
+        log.warning("There is no backup of the last 24 hours. Make one with: python -B -m app.backup make FOLDER")
+
+
 def run(engine, stop: Event) -> None:
     """Work until told to stop. A job that has started is finished first."""
     # ponytail: one runner does one job at a time, so a sweep and a lost job wait for the job that is running. The two
     # minutes for a lost job hold while jobs take less than about 80 seconds. Then start a second runner.
     due = monotonic()
     while not stop.is_set():
+        look_at_backup(f"{datetime.now(UTC):%Y%m%d%H}")
         try:
             if monotonic() >= due:
                 due = monotonic() + SWEEP_SECONDS
