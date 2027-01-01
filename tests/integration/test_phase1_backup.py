@@ -10,7 +10,7 @@ from app import backup, deletion, journal, local_sink, runner, secret_store
 from app.database import LOGIN_ROLES, SYNTHETIC_DATABASE, WORKER_ROLE, create_database_engine, pinned
 from test_phase1_import import GUEST, GUEST_SOURCE, HOME, OWNER, SOURCE, made_up_imports, record
 from test_phase1_sign_in import serving
-from test_phase1_startup import DB_PORT, PATCHED_BIN, assert_port_closed, cluster, uid
+from test_phase1_startup import ADMIN, DB_PORT, PATCHED_BIN, assert_port_closed, cluster, uid
 
 
 PORT = 5000
@@ -63,6 +63,22 @@ def made(cluster, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
+def test_the_rules_tell_a_changed_trigger(made):
+    """Brackets that change the meaning of a trigger count. Brackets without a meaning do not."""
+    with backup.connect(DB_PORT, SYNTHETIC_DATABASE, ADMIN, made.admin_env["PGPASSWORD"]) as connection:
+        def rules(condition):
+            with connection.transaction(force_rollback=True):
+                connection.execute("CREATE TRIGGER made_up BEFORE UPDATE ON identity.account FOR EACH ROW WHEN "
+                                   f"({condition}) EXECUTE FUNCTION identity.reject_change()")
+                return connection.execute(backup.RULES).fetchone()[0]
+
+        one, two, three = (f"OLD.state = '{state}'" for state in ("active", "disabled", "other"))
+        assert rules(f"{one} OR ({two} AND {three})") == rules(f"{one} OR {two} AND {three}")
+        assert rules(f"({one} OR {two}) OR {three}") == rules(f"{one} OR {two} OR {three}")
+        assert rules(f"{one} OR ({two} AND {three})") != rules(f"({one} OR {two}) AND {three}")
+
+
+@pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
 def test_a_backup_opens_in_a_closed_server(made, tmp_path):
     with serving():
         for person, source in ((OWNER, SOURCE), (GUEST, GUEST_SOURCE)):
@@ -92,6 +108,18 @@ def test_a_backup_opens_in_a_closed_server(made, tmp_path):
         assert made.kept() == 10
     assert_port_closed(PORT)
 
+    # A folder belongs to the restore that made it. Another one is refused and leaves what is in it, also when empty.
+    taken = tmp_path / "taken"
+    for content in (None, "records of another restore"):
+        if content:
+            (taken / "data").mkdir()
+            (taken / "data" / "theirs").write_text(content)
+        else:
+            taken.mkdir()
+        with pytest.raises(backup.BackupError, match="does not exist yet"):
+            backup.restore(manifest, made.key, taken, PORT, made.password)
+    assert (taken / "data" / "theirs").read_text() == content
+
     made.not_restored("This key does not open", manifest, made.other)
     for file, words in ((files[0], "does not belong"), (manifest, "not the one that was made")):
         content = file.read_bytes()
@@ -110,8 +138,10 @@ def test_a_backup_opens_in_a_closed_server(made, tmp_path):
         f"Deletions in the journal: 0. Trusted backups: {name}")
     words = ["restore", str(manifest), str(made.key), str(tmp_path / "again"), str(PORT)]
     assert backup.main(words, ask=lambda _: "too short", show=said.append) == 1 and "15 characters" in said[-1]
+    typed = iter((made.password, made.password[:-1]))
+    assert backup.main(words, ask=lambda _: next(typed), show=said.append) == 1 and "passwords differ" in said[-1]
     assert backup.main(words, ask=lambda _: made.password, show=said.append) == 0, said
-    assert backup.main(words, ask=lambda _: made.password, show=said.append) == 1 and "empty folder" in said[-1]
+    assert backup.main(words, ask=lambda _: made.password, show=said.append) == 1 and "does not exist yet" in said[-1]
     assert backup.main([], show=said.append) == 1
     (made.copy / journal.COPY).unlink()
     assert backup.main(["trust", str(made.copy)], show=said.append) == 1 and "where the journal ends" in said[-1]

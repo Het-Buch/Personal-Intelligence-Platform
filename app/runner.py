@@ -116,13 +116,16 @@ def import_summary(lease: Lease, job: dict) -> tuple:
 
 
 def publish(connection, job: dict) -> None:
-    """Write one notice for the receipt and queue its delivery. A repeated job finds the first notice."""
+    """Write one notice for a receipt with rows and queue its delivery. A repeated job finds the first notice.
+
+    The same file again keeps no row, so it has nothing new to say.
+    """
     receipt, notice = job["input"]["receipt_id"], uuid4()
     # Only the job of a person makes a notice. A service needs its own grant for a delivery first.
     added = connection.exec_driver_sql("""
         INSERT INTO runtime.outbox (id, event_key, consumer, purpose, result_revision, payload_ref)
         SELECT %(id)s, 'receipt/' || %(receipt)s::text, 'owner', 'import_done', %(revision)s, %(receipt)s::text
-        WHERE identity.scope_principal() IS NOT NULL
+        WHERE identity.scope_principal() IS NOT NULL AND (SELECT committed_count FROM ingest.receipt) > 0
         ON CONFLICT DO NOTHING
     """, {"id": notice, "receipt": receipt, "revision": job["input_revision"]}).rowcount
     if added:

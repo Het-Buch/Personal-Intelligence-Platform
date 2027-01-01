@@ -10,6 +10,7 @@ import json
 import os
 from getpass import getpass
 from pathlib import Path
+import secrets
 import shutil
 import subprocess  # nosec B404
 import sys
@@ -61,9 +62,8 @@ RULES = """
         SELECT concat_ws('|', 'policy', schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check)
         FROM pg_policies WHERE schemaname IN (SELECT nspname FROM ours)
         UNION ALL
-        -- PostgreSQL writes a OR b OR c with fewer brackets after a restore, so brackets do not count here.
-        SELECT concat_ws('|', 'trigger', n.nspname, c.relname, translate(pg_get_triggerdef(t.oid), '()', ''),
-                         t.tgenabled)
+        -- After a restore PostgreSQL writes a OR b OR c with fewer brackets. This form has only those with a meaning.
+        SELECT concat_ws('|', 'trigger', n.nspname, c.relname, pg_get_triggerdef(t.oid, true), t.tgenabled)
         FROM pg_trigger AS t JOIN pg_class AS c ON c.oid = t.tgrelid JOIN ours AS n ON n.oid = c.relnamespace
         WHERE NOT t.tgisinternal
         UNION ALL
@@ -232,33 +232,34 @@ def server(folder: Path, port: int):
 
 @contextmanager
 def restored(manifest: Path, key_file: Path, folder: Path, port: int, password: str):
-    """Load a backup into a new server in an empty folder, compare it, and give its administrator's connection.
+    """Load a backup into a new server in a new folder, compare it, and give its administrator's connection.
 
     No login of the app is open there, so nothing can run on it before every check has passed.
     """
     if port not in TEST_PORTS:
         raise BackupError("Use a permitted local port.")
     said = _read_manifest(manifest, key_file)
-    private_folder(folder, "*")
-    if any(folder.iterdir()):
-        raise BackupError("Use an empty folder.")
     try:
+        folder.mkdir(mode=0o700, parents=True)  # Whoever makes it owns all of it. So nobody else's files go below.
+    except FileExistsError:
+        raise BackupError("Name a folder that does not exist yet.") from None
+    try:
+        private_folder(folder, "*")
         with _filled(manifest, key_file, folder, port, password, said) as connection:
             yield connection, said
     except BaseException:
         # What was refused holds readable rows, also deleted ones. None of it may stay.
-        shutil.rmtree(folder / "data", ignore_errors=True)
-        (folder / "server.log").unlink(missing_ok=True)
-        if (folder / "data").exists():
+        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
             raise BackupError(f"Delete {folder} by hand. It holds records of a restore that was refused.") from None
         raise
 
 
 @contextmanager
 def _filled(manifest: Path, key_file: Path, folder: Path, port: int, password: str, said: dict):
-    secret = folder / "password"
+    secret, first = folder / "password", secrets.token_hex(32)
     try:
-        secret.write_text(password, encoding="ascii")
+        secret.write_text(first, encoding="ascii")  # It can outlive a loss of power, so it is not the real one.
         subprocess.run(**command("postgresql", f"{BIN}/initdb.exe", "-D", folder / "data", "-U", OPERATOR,
                                  "--encoding=UTF8", "--locale=C", "--auth=scram-sha-256", f"--pwfile={secret}"),
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # nosec B603
@@ -266,7 +267,9 @@ def _filled(manifest: Path, key_file: Path, folder: Path, port: int, password: s
         secret.unlink(missing_ok=True)
 
     with server(folder, port):
-        with connect(port, "postgres", OPERATOR, password) as connection:
+        with connect(port, "postgres", OPERATOR, first) as connection:
+            hashed = connection.pgconn.encrypt_password(password.encode(), OPERATOR.encode(), b"scram-sha-256").decode()
+            connection.execute(f"ALTER ROLE {OPERATOR} PASSWORD '{hashed}'")
             connection.execute(ROLE_SCRIPT)
         _load(manifest.with_name(manifest.name.replace(".manifest.", ".dump.")), key_file, port, password)
         with connect(port, SYNTHETIC_DATABASE, OPERATOR, password) as connection:
@@ -356,7 +359,7 @@ END_AUTHORITY = (
 
 
 def restore(manifest: Path, key_file: Path, folder: Path, port: int, password: str) -> None:
-    """Make a closed server in an empty folder from a backup. An error names the check that failed.
+    """Make a closed server in a new folder from a backup. An error names the check that failed.
 
     The password becomes the one of its administrator. The result stays closed: the operator gives each login a new
     password, and the owner signs in by recovery.
@@ -399,6 +402,8 @@ def main(arguments: list[str], ask=getpass, show=print) -> int:
                 password = ask("New password for the administrator of the restored server: ")
                 if len(password) < 15:
                     raise BackupError("Use at least 15 characters.")
+                if password != ask("The same password again: "):
+                    raise BackupError("The two passwords differ.")
                 restore(Path(manifest), Path(key_file), Path(folder), int(port), password)
                 show("Restored and checked. The server is stopped and every login of the app is closed.")
             case ["trust", folder]:
