@@ -3,10 +3,12 @@
 The text of an error can hold a private value. Only its class, its database code and its place in our code are kept.
 """
 
+from contextlib import suppress
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import sys
 
 from app.database import ROOT
 from app.secret_store import only_ours
@@ -43,6 +45,17 @@ class _Line(logging.Formatter):
         return " ".join(filter(None, (self.formatTime(record), record.levelname, text, error and trace(error))))
 
 
+def _safe(handler: logging.Handler) -> logging.Handler:
+    """Give an output our own line. When it cannot be written, the usual report would print the text of the error."""
+    def failed(record: logging.LogRecord) -> None:
+        with suppress(OSError, ValueError):  # The window can be gone too.
+            print(f"A line of the log was lost: {trace(sys.exception())}.", file=sys.stderr)
+
+    handler.handleError = failed
+    handler.setFormatter(_Line())
+    return handler
+
+
 def private_folder(folder: Path, files: str) -> None:
     """Make a folder for this account alone. Refuse one that is there already if others may open it or these files."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -53,9 +66,7 @@ def private_folder(folder: Path, files: str) -> None:
 
 def show() -> None:
     """Write messages to the window, without the text of an error."""
-    screen = logging.StreamHandler()
-    screen.setFormatter(_Line())
-    logging.basicConfig(level=logging.INFO, handlers=[screen])
+    logging.basicConfig(level=logging.INFO, handlers=[_safe(logging.StreamHandler())])
 
 
 def keep(logger: logging.Logger, program: str) -> logging.Handler | None:
@@ -66,9 +77,8 @@ def keep(logger: logging.Logger, program: str) -> logging.Handler | None:
         logger.error("No log file is kept. Use a log folder that only this account may open: %s.", trace(error))
         return None
     # ponytail: one process for each file. On Windows a second one would keep the first from changing files.
-    file = RotatingFileHandler(FOLDER / f"{program}.log", maxBytes=MAX_BYTES, backupCount=OLDER_FILES,
-                               encoding="utf-8", delay=True)
-    file.setFormatter(_Line())
+    file = _safe(RotatingFileHandler(FOLDER / f"{program}.log", maxBytes=MAX_BYTES, backupCount=OLDER_FILES,
+                                     encoding="utf-8", delay=True))
     file.addFilter(_ours)
     logger.addHandler(file)
     return file

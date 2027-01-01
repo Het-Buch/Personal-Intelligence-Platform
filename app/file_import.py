@@ -189,9 +189,8 @@ def _answer(request: Request, summary: dict, status: int = 200):
     return result_answer(request, summary, status_code=status, headers={"ETag": f'"{summary["preview_revision"]}"'})
 
 
-def _finish(connection, request: Request, use_case: str, batch: dict) -> dict:
-    """Record the change and answer with it. Rights that ended during the work undo all of it."""
-    _audit(connection, request, use_case, batch["id"])
+def _finish(connection, batch: dict) -> dict:
+    """Answer with the import, after its last write. Rights that ended during the work undo all of it."""
     summary = _summary(connection, batch)
     del summary["rows"]
     if _source(connection, batch["source_id"], "FOR SHARE")["rights_revision"] != batch["rights_revision"]:
@@ -231,7 +230,8 @@ def create_import(request: Request, source: UUID = Depends(may_import), data: by
         """, {"source": source, "rights": _source(connection, source)["rights_revision"],
               "hash": sha256(data).digest(), "domain": DOMAIN, "parser": PARSER})
         _add_rows(connection, batch["id"], rows)
-        summary = _finish(connection, request, "ingest.preview", batch)
+        _audit(connection, request, "ingest.preview", batch["id"])
+        summary = _finish(connection, batch)
     return _answer(request, summary, 201)
 
 
@@ -284,7 +284,8 @@ def correct_import(body: Correction, request: Request, import_id: UUID,
             UPDATE ingest.batch SET preview_revision = %(preview_revision)s WHERE id = %(id)s
         """, batch)
         _add_rows(connection, import_id, rows)
-        summary = _finish(connection, request, "ingest.correct", batch)
+        _audit(connection, request, "ingest.correct", import_id)
+        summary = _finish(connection, batch)
     return _answer(request, summary)
 
 
@@ -315,10 +316,8 @@ def confirm_import(body: Confirmation, request: Request, import_id: UUID,
         """, (key, digest, receipt)).rowcount != 1:
             raise _key_used()
         if new:
-            summary = _finish(connection, request, "ingest.confirm", batch)
-        else:
-            summary = _summary(connection, batch)
-            del summary["rows"]
+            _audit(connection, request, "ingest.confirm", import_id)
+        summary = _finish(connection, batch)
     return _answer(request, summary, 201)
 
 

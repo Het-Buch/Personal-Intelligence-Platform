@@ -331,13 +331,18 @@ def test_import_preview_correct_and_confirm(cluster, monkeypatch, tmp_path, capl
             def stored():
                 return value("SELECT (SELECT count(*) FROM ingest.batch), (SELECT count(*) FROM ingest.preview_row), "
                              "(SELECT count(*) FROM ingest.receipt), (SELECT count(*) FROM evidence.observation), "
-                             "(SELECT count(*) FROM runtime.audit_event)")
+                             "(SELECT count(*) FROM runtime.audit_event), (SELECT count(*) FROM runtime.mutation_key)")
 
-            before, slow = stored(), "INSERT INTO runtime.audit_event"
+            before, audit = stored(), "INSERT INTO runtime.audit_event"
             event.listen(engine, "before_cursor_execute", end_session)
             try:
-                for step in (lambda: upload(owner, price_file(record(33))), lambda: correct(owner, pending, (2, None)),
-                             lambda: confirm(owner, pending)):
+                for slow, step in (
+                    (audit, lambda: upload(owner, price_file(record(33)))),
+                    (audit, lambda: correct(owner, pending, (2, None))),
+                    (audit, lambda: confirm(owner, pending)),
+                    # A repeat writes only its new key.
+                    ("INSERT INTO runtime.mutation_key", lambda: confirm(owner, item, 2, key="a-late-key-for-a-repeat")),
+                ):
                     sql(f"UPDATE ingest.source SET review_due_at = clock_timestamp() + interval '2 seconds' "
                         f"WHERE id = {SOURCE}")
                     refused(step(), 403, "source_not_allowed")

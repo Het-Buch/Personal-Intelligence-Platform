@@ -137,6 +137,20 @@ def test_a_failed_start_shows_no_private_text(tmp_path):
         assert SECRET not in kept + ended.stdout + ended.stderr
 
 
+@pytest.mark.parametrize("step", ["_open", "doRollover", "format"])
+def test_a_line_that_cannot_be_written_shows_no_private_text(kept, monkeypatch, capsys, step):
+    """The disk can fail when the file is opened, changed or written. The answer stays the same."""
+    def fails(*_):
+        raise OSError(SECRET)
+
+    kept()
+    monkeypatch.setattr(main.log.handlers[-1], step, fails)
+    answers = [fail(ValueError(SECRET)) for _ in range(12)]
+    assert all((status, answer["error"]["code"]) == (500, "failed") for status, answer in answers)
+    shown = "".join(capsys.readouterr())
+    assert "A line of the log was lost: OSError at " in shown and SECRET not in shown
+
+
 def test_a_log_that_cannot_be_written_changes_no_answer(kept, tmp_path):
     (tmp_path / "logs").write_text("a file is in the way")
     kept()
