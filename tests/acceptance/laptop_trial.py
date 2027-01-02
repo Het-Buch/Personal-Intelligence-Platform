@@ -1,8 +1,8 @@
 """Measure the app on this laptop against the limits in the evaluation plan. Everything in it is made up.
 
 Run one of the two alone, from the project root: speed on a quiet laptop, memory during normal work.
-    python -B -m pytest -s -p no:cacheprovider tools/laptop_trial.py::test_speed
-    python -B -m pytest -s -p no:cacheprovider tools/laptop_trial.py::test_memory
+    python -B -m pytest -s -p no:cacheprovider tests/acceptance/laptop_trial.py::test_speed
+    python -B -m pytest -s -p no:cacheprovider tests/acceptance/laptop_trial.py::test_memory
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +17,7 @@ import time
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests" / "integration")]
 
 from app import runner  # noqa: E402
@@ -141,7 +141,7 @@ def test_memory(cluster, monkeypatch, tmp_path):
         jobs = subprocess.Popen([sys.executable, "-B", "-m", "app.runner"], cwd=ROOT, env=made.api_env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         sampler = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                                    Path(__file__).with_name("laptop-memory.ps1"), "-Roots", f"{os.getpid()},{database}",
+                                    ROOT / "tools" / "laptop-memory.ps1", "-Roots", f"{os.getpid()},{database}",
                                     "-Seconds", str(seconds), "-Out", out], stdout=subprocess.DEVNULL)
         try:
             number, idle = 0, max(25, 60 * SCALE)
