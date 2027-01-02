@@ -12,7 +12,7 @@ from hypothesis import HealthCheck, Phase, example, given, settings, strategies 
 import pytest
 from sqlalchemy import event
 
-from app import file_import, sign_in
+from app import file_import, journal, secret_store, sign_in
 from app.__main__ import app
 from app.price_file import HEADER, MAX_BYTES
 from test_phase1_sign_in import SESSION, Browser, serving
@@ -23,6 +23,7 @@ GOOD = dict(zip(HEADER, ("TEST-1", "2026-12-29", "100.10", "101", "99.5", "100",
                          "2026-12-29T18:30:00+05:30", "record-1", "1")))
 OWNER, GUEST, HOME, GUEST_HOME = (uid(number) for number in range(1, 5))
 SOURCE, GUEST_SOURCE, UNCONFIRMED, OTHER_PURPOSE, DUE = (uid(number) for number in range(11, 16))
+JOURNAL = uid(99)
 
 
 def price_file(*rows):
@@ -63,7 +64,7 @@ def made_up_imports(cluster, monkeypatch, tmp_path):
 
     tokens = {OWNER: secrets.token_urlsafe(32), GUEST: secrets.token_urlsafe(32)}
     encoded = "$argon2id$v=19$m=65536,t=3,p=4$" + "A" * 22 + "$" + "A" * 43
-    script = []
+    script = [insert("privacy.journal", id=JOURNAL)]
     for number, (person, home) in enumerate(((OWNER, HOME), (GUEST, GUEST_HOME)), 1):
         script += [
             insert("identity.account", id=person, login=f"'made.up{number}@gmail.com'",
@@ -86,6 +87,10 @@ def made_up_imports(cluster, monkeypatch, tmp_path):
         script.append(insert("ingest.source", id=source, owner_id=person, workspace_id=home, provider=f"'{name}'",
                              purpose=f"'{purpose}'", rights_state=f"'{state}'", review_due_at=due))
     run(*client, input_text=";\n".join(script) + ";", env=admin_env)
+
+    def start_journal():
+        """Give this laptop the checkpoint that the first setup makes."""
+        secret_store.save(journal.LATEST, journal.text_of(journal.zero(JOURNAL.strip("'"))))
 
     def visitor(person):
         browser = Browser()

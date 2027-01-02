@@ -13,7 +13,7 @@ from uuid import uuid4
 from colorama import just_fix_windows_console
 from sqlalchemy.exc import DBAPIError
 
-from app import credentials, secret_store
+from app import credentials, journal, secret_store
 from app.database import DatabasePolicyError, SETUP_ROLE, create_database_engine
 from app.identity_store import call as _call, call_row, clock_is_sound, reserve
 
@@ -149,6 +149,10 @@ def enrol(engine, ask, ask_hidden, show, clock=time.time) -> None:
     if not _call(engine, "setup_is_approved", proof):
         raise SetupRefused("The setup secret is wrong or has expired.")
     _call(engine, "clear_attempt", attempt)
+    try:
+        journal.start(lambda wanted: _call(engine, "start_journal", wanted))
+    except (journal.JournalError, OSError) as problem:
+        raise SetupRefused(f"The journal of deletions cannot begin. {problem}") from None
 
     password_hash = _choose_password(ask_hidden, show)
     codes, code_hashes = _new_codes(show)

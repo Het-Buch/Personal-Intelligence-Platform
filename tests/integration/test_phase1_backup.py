@@ -45,6 +45,7 @@ def made(cluster, monkeypatch, tmp_path):
 
     made.new_laptop = new_laptop
     new_laptop()
+    made.start_journal()
 
     def refused(words, manifest, key_file=made.key):
         made.tries += 1
@@ -79,7 +80,7 @@ def test_the_rules_tell_a_changed_trigger(made):
 
 
 @pytest.mark.parametrize("cluster", [PATCHED_BIN], indirect=True)
-def test_a_backup_opens_in_a_closed_server(made, tmp_path):
+def test_a_backup_opens_in_a_closed_server(made, monkeypatch, tmp_path):
     with serving():
         for person, source in ((OWNER, SOURCE), (GUEST, GUEST_SOURCE)):
             browser = made.visitor(person)
@@ -135,6 +136,30 @@ def test_a_backup_opens_in_a_closed_server(made, tmp_path):
     copy.write_bytes(manifest.read_bytes())
     made.not_restored("No trusted digest", copy)
     copy.unlink()
+
+    # A lost checkpoint is not the same as no deletion, and nothing makes it again.
+    mark = journal.latest()
+    secret_store.remove(journal.LATEST)
+    made.not_restored("no checkpoint", manifest)
+    assert backup.main(["make", str(made.folder)], show=said.append) == 1 and "checkpoint is lost" in said[-1]
+    with pytest.raises(journal.JournalError, match="not on this laptop"):
+        journal.start(lambda _: mark["journal"])
+    secret_store.save(journal.LATEST, journal.text_of(journal.zero(uuid4())))
+    made.not_restored("another journal", manifest)
+    secret_store.save(journal.LATEST, journal.text_of(mark))
+
+    # What was checked is loaded, also when the original changes after that.
+    load, content = backup._load, files[0].read_bytes()
+
+    def change_then_load(*arguments):
+        files[0].write_bytes(b"something else")
+        load(*arguments)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_load", change_then_load)
+        with backup.restored(manifest, made.key, tmp_path / "checked", PORT, made.password):
+            assert [file.name for file in (tmp_path / "checked").glob("*.age")] == []
+    files[0].write_bytes(content)
 
     # A new laptop trusts nothing until it has the copy from the other disk.
     made.new_laptop()
@@ -227,7 +252,7 @@ def test_a_restore_repeats_deletions_and_ends_authority(made, monkeypatch, tmp_p
         patch.setattr(journal, "FOLDER", tmp_path / "lost")
         made.not_restored("does not end at its checkpoint", manifest)
         patch.setattr(journal, "LATEST", f"test/{uuid4()}")
-        made.not_restored("not in the journal|no checkpoint", manifest)
+        made.not_restored("no checkpoint", manifest)
 
     # On a new laptop the copy names the newest deletion, although it is newer than the backup.
     newest = journal.latest()

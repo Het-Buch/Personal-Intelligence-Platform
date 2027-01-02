@@ -22,6 +22,7 @@ def keys(tmp_path, monkeypatch):
     """Use a folder, a checkpoint name and a pair of keys for this test only."""
     monkeypatch.setattr(journal, "FOLDER", tmp_path / "journal")
     monkeypatch.setattr(journal, "LATEST", f"test/{uuid4()}")
+    secret_store.save(journal.LATEST, journal.text_of(journal.zero(JOURNAL)))
     made = []
     for name in ("owner.txt", "other.txt"):
         program = pinned("age", "age/age-keygen.exe")
@@ -134,9 +135,49 @@ def test_the_copy_never_goes_back(keys, tmp_path, monkeypatch):
         refused(journal.publish, "newer, or it belongs")
         assert json.loads(place.read_bytes()) == newest
     secret_store.remove(journal.LATEST)  # A lost checkpoint does not count as no deletion at all.
-    refused(journal.publish, "newer, or it belongs")
+    refused(journal.publish, "is missing")
     with journal.writing(), pytest.raises(TimeoutError), secret_store.alone(tmp_path / "journal.lock", 0.2):
         pass
+
+
+def test_the_journal_begins_once(keys, tmp_path, monkeypatch):
+    _, recipient, *_ = keys
+    monkeypatch.setenv("PIP_CHECKPOINT_FOLDER", str(tmp_path / "copy"))
+    database = []
+
+    def keep(wanted):
+        if wanted and not database:
+            database.append(str(wanted))
+        return database[0] if database else None
+
+    def stop(wanted):
+        if wanted:
+            raise OSError("stopped")
+
+    # Without a checkpoint nothing goes on. An earlier zero of another database is used as it is.
+    secret_store.remove(journal.LATEST)
+    refused(lambda: put(JOURNAL, 1, uuid4(), uuid4(), CUTOFF, journal.START, recipient), "is missing")
+    refused(journal.publish, "is missing")
+    with pytest.raises(OSError):  # It stops after the zero and before the database.
+        journal.start(stop)
+    begun = journal.latest()
+    assert begun == {"journal": begun["journal"], "number": 0, "digest": journal.START}
+    journal.start(keep)
+    journal.start(keep)
+    assert journal.latest() == begun and database == [begun["journal"]]
+    assert json.loads((tmp_path / "copy" / journal.COPY).read_bytes()) == begun
+    # A zero of another journal is not replaced, and does not replace one.
+    secret_store.save(journal.LATEST, journal.text_of(journal.zero(JOURNAL)))
+    refused(journal.publish, "another journal")
+    refused(lambda: journal.start(keep), "not on this laptop")
+    database.clear()
+    refused(lambda: journal.start(keep), "earlier journal")
+    secret_store.remove(journal.LATEST)
+    refused(lambda: journal.start(keep), "earlier journal")  # The copy is still there.
+    (tmp_path / "copy" / journal.COPY).unlink()
+    (journal.FOLDER / "000000000001-left.age").write_bytes(b"left")
+    refused(lambda: journal.start(keep), "earlier journal")
+    assert journal.latest() is None and not database
 
 
 def test_a_copy_is_trusted_whole_or_not_at_all(keys, tmp_path, monkeypatch):
@@ -162,10 +203,14 @@ def test_a_copy_is_trusted_whole_or_not_at_all(keys, tmp_path, monkeypatch):
         return found
 
     try:
-        assert backup.trust(copy(journal.NOTHING)) == (0, []) and known() == [journal.NOTHING, None, None]
+        begun = journal.zero(JOURNAL)
+        secret_store.remove(journal.LATEST)
+        assert backup.trust(copy(begun)) == (0, []) and known() == [begun, None, None]
+        with pytest.raises(backup.BackupError):
+            backup.trust(copy(journal.zero(uuid4())))
         assert backup.trust(copy(mark, one)) == (2, [first]) and known() == [mark, "b" * 64, None]
         assert backup.trust(copy(mark, one)) == (2, [first])
-        for newest, old in ((journal.NOTHING, one), ({**mark, "number": 1}, one), ({**mark, "digest": "d" * 64}, one),
+        for newest, old in ((begun, one), ({**mark, "number": 1}, one), ({**mark, "digest": "d" * 64}, one),
                             ({**mark, "journal": str(uuid4()), "number": 3}, one), ({**mark, "number": "3"}, one),
                             ({**mark, "number": 3, "more": 1}, one), ([], one),
                             ({**mark, "number": 3}, {**one, "digest": "d" * 64}),

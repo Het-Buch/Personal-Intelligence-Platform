@@ -20,7 +20,7 @@ from argon2 import PasswordHasher
 import pytest
 from sqlalchemy.exc import DBAPIError
 
-from app import credentials, secret_store, setup
+from app import credentials, journal, secret_store, setup
 from app.database import DatabasePolicyError, FIXED_ROLES, ROLE_SCRIPT, SETUP_ROLE, create_database_engine
 from app.sign_in import SESSION
 
@@ -740,6 +740,7 @@ def test_identity_owner_scope(cluster):
         "runtime.delivery": "clean_read close_change close_read lease_add lease_change lease_read purge",
         "runtime.job": f"{locked} claim_change claim_read clean_cancel clean_read dispatch_add dispatch_read lease_add "
                        "lease_change lease_read purge recover_change refresh_add refresh_cancel scope_add scope_read",
+        "privacy.journal": "clean_read identity_add identity_read",
         "runtime.mutation_key": "clean clean_read purge scope_add scope_read", "privacy.deletion_record": "clean_add clean_change clean_read",
         "privacy.request": "clean_move clean_read purge scope_add scope_read",
         "runtime.outbox": "clean_read close_change close_read lease_add lease_change lease_read purge",
@@ -777,7 +778,7 @@ def test_identity_owner_scope(cluster):
     routines = [f"identity.{name}" for name in (
         "clear_attempt", "create_first_owner", "finish_recovery", "open_recovery", "open_setup", "recovery_account",
         "reserve_attempt", "secret_is_linked", "set_account_state", "setup_is_approved", "setup_is_open",
-        "sound_clock")]
+        "sound_clock", "start_journal")]
     deleting = [f"privacy.{name}" for name in (
         "cancel_source", "clear_ended_exports", "keep_digest", "number_entry", "purge_source", "set_recorded",
         "waiting_deletions")]
@@ -789,7 +790,7 @@ def test_identity_owner_scope(cluster):
         ("pip_setup", "EXECUTE"): routines,
         ("pip_sign_in", "USAGE"): ["identity"],
         ("pip_sign_in", "EXECUTE"): [*sign_in, "identity.reserve_attempt", "identity.sound_clock"],
-        ("pip_identity", "USAGE"): ["identity", "policy", "runtime"],
+        ("pip_identity", "USAGE"): ["identity", "policy", "privacy", "runtime"],
         ("pip_identity", "EXECUTE"): [*routines, *sign_in, "identity.end_authority"],
         ("pip_identity", "SELECT"): [
             "identity.auth_failure", "identity.challenge", "identity.session", "identity.setup_approval",
@@ -797,6 +798,7 @@ def test_identity_owner_scope(cluster):
             *columns("identity.factor", "account_id id kind last_step recovery_hash revoked_at secret_ref used_at"),
             *columns("identity.membership", "id owner_id principal_id state workspace_id"),
             *columns("policy.control", "authority_generation kill_generation owner_id revision stopped workspace_id"),
+            "privacy.journal.id",
         ],
         ("pip_identity", "UPDATE"): [
             "identity.membership.id", *columns("identity.account", "credential_generation revision state"),
@@ -807,7 +809,7 @@ def test_identity_owner_scope(cluster):
         ("pip_identity", "DELETE"): ["identity.auth_failure", "identity.challenge", "identity.setup_approval"],
         ("pip_identity", "INSERT"): [
             "identity.auth_failure", "identity.challenge", "identity.session", "identity.setup_approval.proof_hash",
-            *columns("identity.account", "id login password_hash state"),
+            "privacy.journal.id", *columns("identity.account", "id login password_hash state"),
             *columns("identity.workspace", "finance_home id name owner_id state"),
             *columns("identity.membership", "id owner_id principal_id role state workspace_id"),
             *columns("identity.owner_setting", "id owner_id workspace_id"),
@@ -885,6 +887,7 @@ def test_identity_owner_scope(cluster):
             *columns("runtime.job", "id input owner_id state workspace_id"), "runtime.attempt.job_id",
             "identity.transaction_scope.job_id",
             *columns("privacy.request", "confirmed_at expires_at id kind owner_id scope_token state workspace_id"),
+            "privacy.journal.id",
             *columns("privacy.deletion_record", "cutoff digest journal_id journal_seq prior_digest request_id")],
         ("pip_record_cleaner", "INSERT"): columns(
             "privacy.deletion_record", "cutoff journal_id journal_seq owner_id prior_digest request_id target_token "
@@ -1381,6 +1384,8 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(secret_store, "save", lambda name, secret: (saved.add(name), save(name, secret)))
     monkeypatch.setattr(credentials, "authenticator_address", record_address)
+    monkeypatch.setattr(journal, "FOLDER", tmp_path / "journal")
+    monkeypatch.delenv("PIP_CHECKPOINT_FOLDER", raising=False)
 
     def stored(name):
         try:
@@ -1721,6 +1726,9 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path, capsys):
         assert "differ" in text and "common passwords" in text and text.count("That code is not right") == 3
         assert "That QR has expired" in text and chosen not in text and approval not in text
         assert rows() == owner_only
+        # The journal of deletions began with the first setup, and the database knows it.
+        begun = sql("SELECT id FROM privacy.journal").stdout.strip()
+        assert journal.latest() == journal.zero(begun)
         owner = sql("""
             SELECT login, a.state, w.finance_home, m.role, stopped, stock_cap_inr, actor_kind, use_case, actor_ref IS NULL,
                    last_step BETWEEN extract(epoch FROM now()) / 30 - 2 AND extract(epoch FROM now()) / 30, secret_ref

@@ -42,6 +42,7 @@ def made(cluster, monkeypatch, tmp_path):
     monkeypatch.setattr(journal, "FOLDER", tmp_path / "journal")
     saved, save = set(), secret_store.save
     monkeypatch.setattr(secret_store, "save", lambda name, secret: (saved.add(name), save(name, secret)))
+    made.start_journal()
     people = []
     for number, account in enumerate((OWNER, GUEST), 1):
         person = SimpleNamespace(login=f"madeup{number}@gmail.com", password=f"a made-up phrase number {number}",

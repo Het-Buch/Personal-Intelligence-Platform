@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field
 
+from app import journal
 from app.deletion import recipient
 from app.file_import import _audit, _row
 from app.sign_in import SESSION, Body, Refused, _offer_sign_in, owner_scope, result_answer, with_page_token
@@ -45,8 +46,8 @@ def create_deletion(body: Deletion, request: Request):
 
     The answer is not yet the promise. The state "recorded" says that not even an old backup can bring it back.
     """
-    if recipient() is None:
-        raise Refused(503, "not_ready", "Deletion needs the public key for the journal first. Nothing was changed.")
+    if recipient() is None or journal.latest() is None:
+        raise Refused(503, "not_ready", "Deletion needs the journal and its public key first. Nothing was changed.")
     with owner_scope(request) as connection:
         # A confirmation can hold the source for a while. Everything after this finds it blocked.
         source = _row(connection, "SELECT rights_state FROM ingest.source WHERE id = %(id)s FOR NO KEY UPDATE",

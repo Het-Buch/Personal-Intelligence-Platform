@@ -29,6 +29,7 @@ def made(cluster, monkeypatch, tmp_path):
     monkeypatch.setattr(local_sink, "FOLDER", tmp_path / "notices")
     monkeypatch.setattr(journal, "FOLDER", tmp_path / "journal")
     monkeypatch.setattr(journal, "LATEST", f"test/{uuid4()}")
+    made.start_journal()
     made.sql("UPDATE policy.control SET stopped = false; UPDATE ingest.source SET rights_state = 'confirmed', "
              f"review_due_at = NULL WHERE id IN ({UNCONFIRMED}, {DUE})")
     made.engine, made.key = create_database_engine(WORKER_ROLE), tmp_path / "key.txt"

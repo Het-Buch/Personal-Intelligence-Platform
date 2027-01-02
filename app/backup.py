@@ -5,7 +5,7 @@ A backup never lies readable on the disk. Only the owner's private key opens it.
 
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from getpass import getpass
@@ -104,6 +104,7 @@ def describe(connection) -> dict:
         WHERE schemaname !~ '^pg_' AND schemaname <> 'information_schema' ORDER BY 1
     """).fetchall()
     return {
+        "journal": connection.execute("SELECT min(id::text) FROM privacy.journal").fetchone()[0],
         "revision": connection.execute("SELECT version_num FROM public.alembic_version").fetchone()[0],
         "counts": {name: connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0]  # nosec B608
                    for name, in tables},
@@ -152,6 +153,9 @@ def make(folder: Path, recipient: str) -> Path:
                   "-c default_transaction_isolation=repeatable\\ read -c row_security=off") as connection:
         snapshot = connection.execute("SELECT pg_export_snapshot()").fetchone()[0]
         said = describe(connection)
+        if (journal.latest() or {}).get("journal") != said["journal"] or not said["journal"]:
+            raise BackupError("The journal has not begun, or its checkpoint is lost. A restore would be refused.")
+        journal.publish()
 
         def dump(out):
             made = subprocess.run(
@@ -161,10 +165,9 @@ def make(folder: Path, recipient: str) -> Path:
             if made.returncode:
                 raise BackupError("The database could not be read completely.")
 
-        said |= {"format": 1, "made_at": at.isoformat(), "dump": _sealed(folder, f"{name}.dump.age", recipient, dump)}
+        said |= {"format": 2, "made_at": at.isoformat(), "dump": _sealed(folder, f"{name}.dump.age", recipient, dump)}
     text = journal.text_of(said)
     digest = _sealed(folder, f"{name}.manifest.age", recipient, lambda out: out.write(text))
-    journal.publish()
     journal.copy_out(f"{name}.json", {"backup": name, "digest": digest})
     secret_store.save(TRUSTED.format(name), digest.encode())
     secret_store.save(NEWEST_BACKUP, at.isoformat().encode())
@@ -183,17 +186,16 @@ def _read_manifest(manifest: Path, key_file: Path) -> dict:
         trusted = secret_store.load(TRUSTED.format(name)).decode()
     except LookupError:
         raise BackupError("No trusted digest is known for this backup.") from None
-    if _digest(manifest) != trusted:
+    sealed = manifest.read_bytes()  # Read once, so that what is checked is what is opened.
+    if sha256(sealed).hexdigest() != trusted:
         raise BackupError("This manifest is not the one that was made.")
-    opened = subprocess.run(**command("age", "age/age.exe", "-d", "-i", key_file, manifest), capture_output=True,
-                            timeout=60)  # nosec B603
+    opened = subprocess.run(**command("age", "age/age.exe", "-d", "-i", key_file), input=sealed,
+                            capture_output=True, timeout=60)  # nosec B603
     if opened.returncode:
         raise BackupError("This key does not open the backup.")
     said = json.loads(opened.stdout)
-    if said["format"] != 1:
+    if said["format"] != 2:
         raise BackupError("This program does not know the format of the backup.")
-    if _digest(manifest.with_name(f"{name}.dump.age")) != said["dump"]:
-        raise BackupError("The dump does not belong to this manifest.")
     return said
 
 
@@ -243,7 +245,11 @@ def restored(manifest: Path, key_file: Path, folder: Path, port: int, password: 
         raise BackupError("Name a folder that does not exist yet.") from None
     try:
         private_folder(folder, "*")
-        with _filled(manifest, key_file, folder, port, password, said) as connection:
+        dump = folder / "dump.age"  # This copy is checked and loaded, whatever happens to the original.
+        shutil.copyfile(manifest.with_name(manifest.name.replace(".manifest.", ".dump.")), dump)
+        if _digest(dump) != said["dump"]:
+            raise BackupError("The dump does not belong to this manifest.")
+        with _filled(dump, key_file, folder, port, password, said) as connection:
             yield connection, said
     except BaseException:
         # What was refused holds readable rows, also deleted ones. None of it may stay.
@@ -254,7 +260,7 @@ def restored(manifest: Path, key_file: Path, folder: Path, port: int, password: 
 
 
 @contextmanager
-def _filled(manifest: Path, key_file: Path, folder: Path, port: int, password: str, said: dict):
+def _filled(dump: Path, key_file: Path, folder: Path, port: int, password: str, said: dict):
     secret, first = folder / "password", secrets.token_hex(32)
     try:
         secret.write_text(first, encoding="ascii")  # It can outlive a loss of power, so it is not the real one.
@@ -269,22 +275,22 @@ def _filled(manifest: Path, key_file: Path, folder: Path, port: int, password: s
             hashed = connection.pgconn.encrypt_password(password.encode(), OPERATOR.encode(), b"scram-sha-256").decode()
             connection.execute(f"ALTER ROLE {OPERATOR} PASSWORD '{hashed}'")
             connection.execute(ROLE_SCRIPT)
-        _load(manifest.with_name(manifest.name.replace(".manifest.", ".dump.")), key_file, port, password)
+        _load(dump, key_file, port, password)
+        dump.unlink()
         with connect(port, SYNTHETIC_DATABASE, OPERATOR, password) as connection:
             found = describe(connection)
-            for name in ("revision", "counts", "rules", "deletion"):
+            for name in ("journal", "revision", "counts", "rules", "deletion"):
                 if found[name] != said[name]:
                     raise BackupError(f"The restored {name} differ from the backup.")
             connection.commit()
             yield connection
 
 
-def _journal(key_file: Path, newest: dict | None) -> list[dict]:
+def _journal(key_file: Path, said: dict) -> list[dict]:
     """Open the whole journal. It has to end at its checkpoint and hold the newest deletion of the backup."""
-    trusted = journal.latest()
-    # The checkpoint is kept where the trusted digest of this backup was found. So none there means no deletion.
-    if trusted is None and newest is None and not any(journal.FOLDER.glob("*.age")):
-        return []
+    trusted, newest = journal.latest(), said["deletion"]
+    if trusted and trusted["journal"] != said["journal"]:
+        raise BackupError("The backup belongs to another journal.")
     try:
         entries = journal.read(key_file, trusted)
     except journal.JournalError as error:
@@ -365,7 +371,7 @@ def restore(manifest: Path, key_file: Path, folder: Path, port: int, password: s
     with restored(manifest, key_file, folder, port, password) as (connection, said):
         # No deletion can join the journal until the restore has kept all of them. The runner tries again later.
         with journal.writing(), connection.transaction():
-            _replay(connection, _journal(key_file, said["deletion"]))
+            _replay(connection, _journal(key_file, said))
             for statement in END_AUTHORITY:
                 connection.execute(statement)
 
@@ -390,10 +396,10 @@ def trust(folder: Path) -> tuple[int, list[str]]:
     has kept the disk and compares the number and the names.
     """
     with journal.writing():
-        newest = _copied(folder / journal.COPY, journal=f'null|"{ID}"', number="0|[1-9][0-9]*", digest=DIGEST)
+        newest = _copied(folder / journal.COPY, journal=f'"{ID}"', number="0|[1-9][0-9]*", digest=DIGEST)
         known = journal.latest()
-        if (newest["number"] == 0) != (newest == journal.NOTHING) or known and known != newest and (
-                newest["number"] <= known["number"] or known["journal"] not in (None, newest["journal"])):
+        if (newest["number"] == 0) != (newest["digest"] == journal.START) or known and known != newest and (
+                newest["number"] <= known["number"] or known["journal"] != newest["journal"]):
             raise BackupError("The copy is older than what is known here, or it belongs to another journal.")
         backups = {}
         for file in folder.glob("*.json"):
@@ -436,7 +442,7 @@ def main(arguments: list[str], ask=getpass, show=print) -> int:
                 show("Use: python -B -m app.backup with make FOLDER, restore MANIFEST KEY_FILE NEW_FOLDER PORT, "
                      "or trust FOLDER")
                 return 1
-    except BackupError as refusal:
+    except (BackupError, journal.JournalError) as refusal:
         show(f"Stopped: {refusal}")
         return 1
     except Exception as error:  # The text of an error can hold a private value.

@@ -21,7 +21,6 @@ FOLDER = Path(os.environ.get("PIP_JOURNAL_FOLDER") or LOCAL / "journal")
 LATEST = "journal/latest"  # The newest entry, kept by Windows and not beside the journal.
 COPY = "journal.json"
 START = "0" * 64
-NOTHING = {"journal": None, "number": 0, "digest": START}
 RECIPIENT = re.compile("age1[02-9ac-hj-np-z]{58}")  # A plain public key. No plugin and no key of another kind.
 NAME = re.compile(r"([0-9]{12})-([0-9a-f-]{36})\.age")
 
@@ -50,6 +49,36 @@ def latest() -> dict | None:
         return None
 
 
+def zero(journal: UUID) -> dict:
+    """Say that this journal has begun and has no entry."""
+    return {"journal": str(journal), "number": 0, "digest": START}
+
+
+def _copied() -> dict | None:
+    place = os.environ.get("PIP_CHECKPOINT_FOLDER")
+    return json.loads((Path(place) / COPY).read_bytes()) if place and (Path(place) / COPY).exists() else None
+
+
+def start(keep) -> None:
+    """Begin the journal, once, at the first setup. Nothing else may write a zero, so a lost checkpoint stays lost.
+
+    keep(None) gives the ID that the database has. keep(an ID) stores it there when it has none.
+    """
+    with writing():
+        known, kept = latest(), keep(None)
+        if kept and (known is None or known["journal"] != str(kept)):
+            raise JournalError("The journal has begun, but its checkpoint is not on this laptop.")
+        if not kept:
+            # A crash can leave a zero that the database does not have yet. It is used then.
+            if known and known["number"] or any(FOLDER.glob("*.age")) or _copied() not in (None, known):
+                raise JournalError("There is an earlier journal. Move it and its copy away before a new start.")
+            known = known or zero(uuid4())
+            secret_store.save(LATEST, text_of(known))
+            if str(keep(UUID(known["journal"]))) != known["journal"]:
+                raise JournalError("Another setup has begun the journal.")
+    publish()
+
+
 def writing():
     """Hold the end of the journal still. Whoever moves it, or copies it, does that in here."""
     private_folder(FOLDER, "*.age")
@@ -58,26 +87,24 @@ def writing():
 
 def publish() -> None:
     """Copy the checkpoint to the other disk. The copy there never goes back or changes to another journal."""
-    place = os.environ.get("PIP_CHECKPOINT_FOLDER")
-    if not place:
-        return
     with writing():
-        made, file = latest() or NOTHING, Path(place) / COPY
-        known = json.loads(file.read_bytes()) if file.exists() else NOTHING
-        if known["number"] and known != made and (
+        made, known = latest(), _copied()
+        if made is None:
+            raise JournalError("The checkpoint of the journal is missing.")
+        if known and known != made and (
                 known["journal"] != made["journal"] or known["number"] >= made["number"]):
             raise JournalError("The copy on the other disk is newer, or it belongs to another journal.")
         copy_out(COPY, made)
 
 
-def copy_out(name: str, made: dict) -> bool:
-    """Keep what a restore trusts in a folder on another disk too. False means that no such folder is set.
+def copy_out(name: str, made: dict) -> None:
+    """Keep what a restore trusts in a folder on another disk too, when one is set.
 
     It is not secret, but nobody else may change it.
     """
     place = os.environ.get("PIP_CHECKPOINT_FOLDER")
     if not place:
-        return False
+        return
     private_folder(Path(place), "*.json")
     final, draft = Path(place) / name, Path(place) / f"{uuid4()}.draft"
     try:
@@ -87,7 +114,6 @@ def copy_out(name: str, made: dict) -> bool:
         os.replace(draft, final)
     finally:
         draft.unlink(missing_ok=True)
-    return True
 
 
 def entry(journal: UUID, number: int, request: UUID, owner: UUID, workspace: UUID, target: UUID, cutoff: str,
@@ -112,8 +138,9 @@ def _add(made: dict, number: int, mark: dict, recipient: str) -> None:
     known, final = latest(), FOLDER / f"{number:012}-{made['request']}.age"
     if known == mark and final.is_file():
         return
-    before = known or {"journal": made["journal"], "number": 0, "digest": START}
-    if before != {"journal": made["journal"], "number": number - 1, "digest": made["prior"]}:
+    if known is None:
+        raise JournalError("The checkpoint of the journal is missing.")
+    if known != {"journal": made["journal"], "number": number - 1, "digest": made["prior"]}:
         raise JournalError("This entry does not follow the newest one.")
     others = [file.name for file in FOLDER.glob("*.age") if int(file.name[:12]) >= number and file != final]
     if others:
