@@ -128,7 +128,7 @@ def test_the_window_shows_no_text_of_a_library_problem(monkeypatch):
 def test_a_failed_start_shows_no_private_text(tmp_path):
     """Start the real programs with an error that holds a private value. Read the window and the file."""
     planted = "import runpy, sys\nfrom app import database\n" \
-              "def fail(*_):\n    raise ValueError(sys.argv.pop())\n" \
+              "def fail(*_, **__):\n    raise ValueError(sys.argv.pop())\n" \
               "database.create_database_engine = fail\nrunpy.run_module(sys.argv.pop(), run_name='__main__')"
     for program, name in (("app", "app"), ("app.runner", "runner")):
         ended = subprocess.run([sys.executable, "-B", "-c", planted, SECRET, program], cwd=error_log.ROOT,

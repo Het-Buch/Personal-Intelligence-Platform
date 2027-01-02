@@ -122,10 +122,15 @@ def driver_summary() -> str:
     )
 
 
-def create_database_engine(role: str = API_ROLE):
-    """Open checked synthetic connections. Each login has its own credential."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.pool import NullPool
+def create_database_engine(role: str = API_ROLE, *, keep: int = 0):
+    """Open checked synthetic connections. Each login has its own credential.
+
+    With keep, that many stay open between uses, because Windows needs long to start a server process for each one.
+    The version and the rights are checked again before every use, so a kept connection is never trusted for longer.
+    """
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.exc import DisconnectionError
+    from sqlalchemy.pool import NullPool, QueuePool
 
     driver, _ = load_driver()
     port = int(os.environ.get("PIP_PHASE1_DB_PORT", "8080"))
@@ -135,6 +140,43 @@ def create_database_engine(role: str = API_ROLE):
     password = os.environ.get(password_key)
     if not password:
         raise ValueError(f"Set {password_key} for the disposable local database.")
+
+    def check(connection):
+        require_server_version(connection.info.server_version)
+        connection.execute("SET LOCAL statement_timeout = '2s'")
+        verdict = connection.execute(
+            """
+            SELECT current_user = %s AND session_user = %s
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_roles
+                WHERE (rolsuper OR rolbypassrls) AND
+                      (rolname = session_user OR pg_catalog.pg_has_role(session_user, oid, 'MEMBER'))
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles AS fixed
+                WHERE fixed.rolname = ANY (%s)
+                  AND (fixed.rolcanlogin OR fixed.rolsuper OR fixed.rolbypassrls OR fixed.rolcreaterole
+                       OR EXISTS (
+                           SELECT 1 FROM pg_catalog.pg_auth_members AS member WHERE member.member = fixed.oid
+                       ))
+            )
+            AND (%s OR EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_roles AS login
+                WHERE login.rolname = session_user AND login.rolcanlogin
+                  AND NOT (login.rolcreaterole OR login.rolcreatedb OR login.rolreplication)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_auth_members AS member
+                      WHERE member.member = login.oid
+                  )
+            ))
+            """,
+            (role, role, FIXED_ROLES, role == MIGRATION_ROLE),
+        ).fetchone()
+        if verdict != (True,):
+            raise DatabasePolicyError("Database login failed its restricted role check.")
+        connection.rollback()
 
     def connect():
         connection = driver.connect(
@@ -150,46 +192,23 @@ def create_database_engine(role: str = API_ROLE):
             options="-c row_security=on",
         )
         try:
-            require_server_version(connection.info.server_version)
-            connection.execute("SET LOCAL statement_timeout = '2s'")
-            verdict = connection.execute(
-                """
-                SELECT current_user = %s AND session_user = %s
-                AND NOT EXISTS (
-                    SELECT 1
-                    FROM pg_catalog.pg_roles
-                    WHERE (rolsuper OR rolbypassrls) AND
-                          (rolname = session_user OR pg_catalog.pg_has_role(session_user, oid, 'MEMBER'))
-                )
-                AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_roles AS fixed
-                    WHERE fixed.rolname = ANY (%s)
-                      AND (fixed.rolcanlogin OR fixed.rolsuper OR fixed.rolbypassrls OR fixed.rolcreaterole
-                           OR EXISTS (
-                               SELECT 1 FROM pg_catalog.pg_auth_members AS member WHERE member.member = fixed.oid
-                           ))
-                )
-                AND (%s OR EXISTS (
-                    SELECT 1
-                    FROM pg_catalog.pg_roles AS login
-                    WHERE login.rolname = session_user AND login.rolcanlogin
-                      AND NOT (login.rolcreaterole OR login.rolcreatedb OR login.rolreplication)
-                      AND NOT EXISTS (
-                          SELECT 1 FROM pg_catalog.pg_auth_members AS member
-                          WHERE member.member = login.oid
-                      )
-                ))
-                """,
-                (role, role, FIXED_ROLES, role == MIGRATION_ROLE),
-            ).fetchone()
-            if verdict != (True,):
-                raise DatabasePolicyError("Database login failed its restricted role check.")
-            connection.rollback()
+            check(connection)
         except BaseException:
             connection.close()
             raise
         return connection
 
-    return create_engine(
-        "postgresql+psycopg://", creator=connect, poolclass=NullPool, hide_parameters=True
-    )
+    pool = {"poolclass": NullPool}
+    if keep:  # A request that finds all of them busy gets its answer after five seconds.
+        pool = {"poolclass": QueuePool, "pool_size": keep, "max_overflow": keep, "pool_timeout": 5}
+    engine = create_engine("postgresql+psycopg://", creator=connect, hide_parameters=True, **pool)
+    if keep:
+        @event.listens_for(engine, "checkout")
+        def check_again(connection, *_):
+            try:
+                check(connection)
+            except driver.OperationalError:
+                if not connection.closed:
+                    raise
+                raise DisconnectionError from None  # The server has ended it. The pool opens a new one.
+    return engine

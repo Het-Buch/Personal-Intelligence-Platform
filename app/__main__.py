@@ -5,7 +5,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError, TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException
 import uvicorn
 
@@ -37,7 +37,7 @@ def probe_database(engine):
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     try:
-        engine, sign_in_engine = create_database_engine(), create_database_engine(SIGN_IN_ROLE)
+        engine, sign_in_engine = create_database_engine(keep=4), create_database_engine(SIGN_IN_ROLE, keep=4)
         for one in (engine, sign_in_engine):
             probe_database(one)
         log.info("Synthetic database checked. %s.", driver_summary())
@@ -52,6 +52,8 @@ async def lifespan(application: FastAPI):
         yield
     finally:
         application.state.database_engine = application.state.sign_in_engine = None
+        for one in (engine, sign_in_engine):
+            one.dispose()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -83,7 +85,7 @@ def _refusal(request: Request) -> Refused | None:
 
 def _failure(request: Request, error: Exception) -> Refused:
     log.error("Request %s failed: %s.", request.state.request_id, trace(error))
-    if isinstance(error, (DBAPIError, DatabasePolicyError)):
+    if isinstance(error, (DBAPIError, DatabasePolicyError, PoolTimeout)):
         return Refused(503, "unavailable", "The app cannot reach its records now.", retryable=True)
     return Refused(500, "failed", "Something went wrong.")
 
