@@ -296,6 +296,25 @@ def test_patched_server_backs_api_and_migration(cluster, tmp_path, monkeypatch):
         finally:
             run(*client, "-c", revoke, env=admin_env)
 
+    # A kept connection is used again, is checked before every use, and is replaced when the server has ended it.
+    kept = create_database_engine(keep=1)
+
+    def server_process():
+        with kept.connect() as connection:
+            return connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+
+    first = server_process()
+    assert server_process() == first
+    grant, revoke = cases[-1]
+    run(*client, "-c", grant, env=admin_env)
+    with pytest.raises(DatabasePolicyError, match="restricted role"):
+        kept.connect()
+    run(*client, "-c", revoke, env=admin_env)
+    second = server_process()
+    run(*client, "-c", f"SELECT pg_terminate_backend({second}, 5000)", env=admin_env)
+    assert len({first, second, server_process()}) == 3
+    kept.dispose()
+
     versions = tmp_path / "versions"
     versions.mkdir()
     (versions / "phase1_probe.py").write_text(
@@ -1522,6 +1541,9 @@ def test_identity_first_owner_setup(cluster, monkeypatch, tmp_path, capsys):
 
         # The routine keeps its own rules for any caller of the setup login. A refusal keeps the approval.
         approval = start_again()
+        # Without the journal of deletions nobody becomes the owner. After it has begun, the same approval works.
+        assert activate(approval) == ("55000", "The journal of deletions has not begun") and rows() == approved
+        journal.start(lambda wanted: setup._call(engine, "start_journal", wanted))
         now = datetime.now(UTC)
         for changes, refusal in (
             ({"recovery": hashes[:9]}, few_codes), ({"recovery": [*hashes[:9], hashes[0]]}, few_codes),

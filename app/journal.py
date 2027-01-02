@@ -17,7 +17,7 @@ from app.database import command
 from app.error_log import LOCAL, private_folder
 
 
-FOLDER = Path(os.environ.get("PIP_JOURNAL_FOLDER") or LOCAL / "journal")
+FOLDER = LOCAL / "journal"
 LATEST = "journal/latest"  # The newest entry, kept by Windows and not beside the journal.
 COPY = "journal.json"
 START = "0" * 64
@@ -82,7 +82,17 @@ def start(keep) -> None:
 def writing():
     """Hold the end of the journal still. Whoever moves it, or copies it, does that in here."""
     private_folder(FOLDER, "*.age")
-    return secret_store.alone(FOLDER / "lock")
+    return secret_store.alone(LATEST)
+
+
+def _whole(number: int) -> None:
+    """Refuse a folder without every entry up to this one. A lost entry or another folder would end every restore.
+
+    Only the owner's key proves what is in them. The restore does that.
+    """
+    names = [NAME.fullmatch(file.name) for file in sorted(FOLDER.glob("*.age"))]
+    if [name and int(name[1]) for name in names][:number] != list(range(1, number + 1)):
+        raise JournalError("The journal on this laptop has not every entry up to its checkpoint.")
 
 
 def publish() -> None:
@@ -94,6 +104,7 @@ def publish() -> None:
         if known and known != made and (
                 known["journal"] != made["journal"] or known["number"] >= made["number"]):
             raise JournalError("The copy on the other disk is newer, or it belongs to another journal.")
+        _whole(made["number"])
         copy_out(COPY, made)
 
 
@@ -132,11 +143,12 @@ def add(made: dict, recipient: str) -> None:
     with writing():
         known = latest()
         if known == mark and final.is_file():
-            return
+            return _whole(number)
         if known is None:
             raise JournalError("The checkpoint of the journal is missing.")
         if known != {"journal": made["journal"], "number": number - 1, "digest": made["prior"]}:
             raise JournalError("This entry does not follow the newest one.")
+        _whole(number - 1)
         if any(int(file.name[:12]) >= number and file != final for file in FOLDER.glob("*.age")):
             raise JournalError("The journal is ahead of its checkpoint.")
         if not final.is_file():

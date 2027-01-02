@@ -1,5 +1,7 @@
 """Make a sealed backup of made-up records and open it in a closed new server."""
 
+from concurrent.futures import ThreadPoolExecutor
+import json
 import secrets
 import subprocess
 from uuid import uuid4
@@ -141,7 +143,7 @@ def test_a_backup_opens_in_a_closed_server(made, monkeypatch, tmp_path):
     mark = journal.latest()
     secret_store.remove(journal.LATEST)
     made.not_restored("no checkpoint", manifest)
-    assert backup.main(["make", str(made.folder)], show=said.append) == 1 and "checkpoint is lost" in said[-1]
+    assert backup.main(["make", str(made.folder)], show=said.append) == 1 and "is missing" in said[-1]
     with pytest.raises(journal.JournalError, match="not on this laptop"):
         journal.start(lambda _: mark["journal"])
     secret_store.save(journal.LATEST, journal.text_of(journal.zero(uuid4())))
@@ -247,7 +249,23 @@ def test_a_restore_repeats_deletions_and_ends_authority(made, monkeypatch, tmp_p
     content = files[-1].read_bytes()
     files[-1].unlink()
     made.not_restored("does not end at its checkpoint", manifest)
+
+    # A backup that a restore would refuse is not made, and the newest good one stays the newest.
+    def not_made(words):
+        before, said = (sorted(made.folder.iterdir()), secret_store.load(backup.NEWEST_BACKUP)), []
+        assert backup.main(["make", str(made.folder)], show=said.append) == 1 and words in said[0], said
+        assert (sorted(made.folder.iterdir()), secret_store.load(backup.NEWEST_BACKUP)) == before
+
+    not_made("has not every entry")
     files[-1].write_bytes(content)
+    with monkeypatch.context() as patch:  # The checkpoint is behind the database, or it says something else.
+        patch.setenv("PIP_CHECKPOINT_FOLDER", str(tmp_path / "other copy"))
+        newest = journal.latest()
+        for change in ({"number": newest["number"] - 1}, {"digest": "1" * 64}):
+            secret_store.save(journal.LATEST, json.dumps({**newest, **change}).encode())
+            (tmp_path / "other copy" / journal.COPY).unlink(missing_ok=True)
+            not_made("not in the journal")
+        secret_store.save(journal.LATEST, journal.text_of(newest))
     with monkeypatch.context() as patch:
         patch.setattr(journal, "FOLDER", tmp_path / "lost")
         made.not_restored("does not end at its checkpoint", manifest)
@@ -264,9 +282,13 @@ def test_a_restore_repeats_deletions_and_ends_authority(made, monkeypatch, tmp_p
     def last_steps():
         """The journal is still held at the last statement before the restore is kept."""
         yield from ended
-        with pytest.raises(TimeoutError), secret_store.alone(journal.FOLDER / "lock", 0.2):
-            pass
+        with ThreadPoolExecutor(1) as another, pytest.raises(TimeoutError):
+            another.submit(take).result()
         held.append(True)
+
+    def take():
+        with secret_store.alone(journal.LATEST, 0.2):
+            pass
 
     with monkeypatch.context() as patch:
         patch.setattr(backup, "END_AUTHORITY", last_steps())

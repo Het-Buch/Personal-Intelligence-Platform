@@ -6,10 +6,8 @@ The database holds only the references of the secrets.
 from base64 import b64decode, b64encode
 from contextlib import contextmanager
 import ctypes
-import msvcrt
 from pathlib import Path
 import re
-import time
 
 from win32ctypes.pywin32 import pywintypes, win32cred
 
@@ -21,7 +19,14 @@ OWNER_AND_RIGHTS = 1 | 4
 # The system, administrators, the owner of the file and whoever makes a file in the folder.
 TRUSTED = {"SY", "BA", "OW", "CO"}
 _windows = ctypes.WinDLL("advapi32", use_last_error=True)
-_free = ctypes.WinDLL("kernel32").LocalFree
+_kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+_kernel.CreateMutexW.restype = ctypes.c_void_p
+_kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+_kernel.WaitForSingleObject.restype = ctypes.c_ulong
+_kernel.ReleaseMutex.argtypes = _kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+TAKEN, LEFT_BY_A_DEAD_PROGRAM = 0, 0x80
+_free = _kernel.LocalFree
 _free.argtypes, _free.restype = [ctypes.c_void_p], ctypes.c_void_p
 
 
@@ -55,24 +60,24 @@ def remove(name: str) -> None:
 
 
 @contextmanager
-def alone(file: Path, seconds: float = 10):
-    """Let one program or thread at a time go on. Windows ends the lock when a program dies."""
-    until = time.monotonic() + seconds
-    with file.open("ab") as held:
-        while True:
-            held.seek(0)
-            try:
-                msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
-                break
-            except OSError:
-                if time.monotonic() > until:
-                    raise TimeoutError("Another program is busy with this.") from None
-                time.sleep(0.05)
+def alone(name: str, seconds: float = 10):
+    """Let one program or thread at a time change this stored secret and what belongs to it.
+
+    The lock has the name of the secret, so no setting for a folder can lead to another lock. Windows ends it when a
+    program dies. The thread that has it may take it again.
+    """
+    held = _kernel.CreateMutexW(None, False, f"Global\\{PREFIX}/{name}")
+    if not held:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if _kernel.WaitForSingleObject(held, int(seconds * 1000)) not in (TAKEN, LEFT_BY_A_DEAD_PROGRAM):
+            raise TimeoutError("Another program is busy with this.")
         try:
             yield
         finally:
-            held.seek(0)
-            msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1)
+            _kernel.ReleaseMutex(held)
+    finally:
+        _kernel.CloseHandle(held)
 
 
 def _described(ask, target, kind: int) -> tuple[str, str]:

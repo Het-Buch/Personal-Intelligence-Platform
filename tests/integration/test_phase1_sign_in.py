@@ -140,6 +140,7 @@ def test_sign_in_through_the_routes(cluster, monkeypatch, tmp_path, caplog):
     pool = ThreadPoolExecutor(8)
     try:
         owner, guest = new_person("ownerone@gmail.com"), new_person("guest@gmail.com")
+        call(setup_engine, "start_journal", uuid4())
         call(setup_engine, "create_first_owner", setup._proof(setup.new_setup_secret(setup_engine)), owner.login,
              owner.hash, owner.reference, step_now(), [quick.hash(str(number)) for number in range(10)],
              datetime.now(UTC) + timedelta(minutes=1))

@@ -171,6 +171,7 @@ def test_recovery_and_account_state(cluster, monkeypatch, tmp_path, capsys):
     try:
         codes = credentials.new_recovery_codes()
         secret_store.save(f"authenticator/{owner.reference}", owner.secret)
+        call(setup_engine, "start_journal", uuid4())
         call(setup_engine, "create_first_owner", setup._proof(setup.new_setup_secret(setup_engine)), login,
              quick.hash(password), owner.reference, step_now(),
              [quick.hash(credentials.plain_recovery_code(one)) for one in codes],

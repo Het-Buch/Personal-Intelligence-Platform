@@ -153,9 +153,12 @@ def make(folder: Path, recipient: str) -> Path:
                   "-c default_transaction_isolation=repeatable\\ read -c row_security=off") as connection:
         snapshot = connection.execute("SELECT pg_export_snapshot()").fetchone()[0]
         said = describe(connection)
-        if (journal.latest() or {}).get("journal") != said["journal"] or not said["journal"]:
-            raise BackupError("The journal has not begun, or its checkpoint is lost. A restore would be refused.")
-        journal.publish()
+        journal.publish()  # It refuses a journal with a gap, as a restore would.
+        newest, deletion = journal.latest(), said["deletion"]
+        if newest["journal"] != said["journal"]:
+            raise BackupError("The journal on this laptop is not the one of this database.")
+        if deletion and deletion["number"] >= newest["number"] and deletion != newest:
+            raise BackupError("The newest deletion of the database is not in the journal.")
 
         def dump(out):
             made = subprocess.run(
@@ -168,6 +171,7 @@ def make(folder: Path, recipient: str) -> Path:
         said |= {"format": 2, "made_at": at.isoformat(), "dump": _sealed(folder, f"{name}.dump.age", recipient, dump)}
     text = journal.text_of(said)
     digest = _sealed(folder, f"{name}.manifest.age", recipient, lambda out: out.write(text))
+    journal.publish()  # Once more, because the dump can take long.
     journal.copy_out(f"{name}.json", {"backup": name, "digest": digest})
     secret_store.save(TRUSTED.format(name), digest.encode())
     secret_store.save(NEWEST_BACKUP, at.isoformat().encode())

@@ -1,9 +1,12 @@
 """The journal keeps made-up deletions in order, sealed, and shows every gap."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import json
+import os
 import shutil
 import subprocess
+import sys
 from threading import Thread
 from uuid import uuid4
 
@@ -138,8 +141,49 @@ def test_the_copy_never_goes_back(keys, tmp_path, monkeypatch):
         assert json.loads(place.read_bytes()) == newest
     secret_store.remove(journal.LATEST)  # A lost checkpoint does not count as no deletion at all.
     refused(journal.publish, "is missing")
-    with journal.writing(), pytest.raises(TimeoutError), secret_store.alone(journal.FOLDER / "lock", 0.2):
-        pass
+
+
+def test_one_lock_and_one_folder_for_a_checkpoint(keys, tmp_path, monkeypatch):
+    """Another folder setting leads to the same lock, and a folder without the entries is refused."""
+    key, recipient, *_ = keys
+    place = tmp_path / "copy" / journal.COPY
+    monkeypatch.setenv("PIP_CHECKPOINT_FOLDER", str(place.parent))
+    fill(recipient, 1)
+    journal.publish()
+    full = journal.FOLDER
+    program = "import sys; from app import secret_store\nwith secret_store.alone(sys.argv[1], 0.2): print('free')"
+
+    def other_program():
+        return subprocess.run([sys.executable, "-B", "-c", program, journal.LATEST], capture_output=True, text=True,
+                              env={**os.environ, "PIP_LOCAL_FOLDER": str(tmp_path / "elsewhere")})
+
+    def take():
+        with secret_store.alone(journal.LATEST, 0.2):
+            return "free"
+
+    with journal.writing(), ThreadPoolExecutor(1) as thread:
+        monkeypatch.setattr(journal, "FOLDER", tmp_path / "elsewhere" / "journal")
+        assert "TimeoutError" in other_program().stderr
+        with pytest.raises(TimeoutError):
+            thread.submit(take).result()
+    assert other_program().stdout.strip() == "free" and take() == "free"
+
+    mark, second = journal.latest(), (JOURNAL, 2, uuid4(), uuid4(), CUTOFF, journal.latest()["digest"], recipient)
+    for action in (journal.publish, lambda: put(*second)):
+        refused(action, "has not every entry")
+    assert journal.latest() == mark == json.loads(place.read_bytes()) and not list(journal.FOLDER.glob("*.age"))
+    monkeypatch.setattr(journal, "FOLDER", full)
+    put(*second)
+    journal.publish()
+    first, last = sorted(full.glob("*.age"))
+    content = first.read_bytes()
+    first.unlink()
+    for action in (journal.publish, lambda: put(*second),
+                   lambda: put(JOURNAL, 3, *second[2:5], journal.latest()["digest"], recipient)):
+        refused(action, "has not every entry")
+    first.write_bytes(content)
+    journal.publish()
+    assert len(journal.read(key, json.loads(place.read_bytes()))) == 2
 
 
 def test_the_journal_begins_once(keys, tmp_path, monkeypatch):
