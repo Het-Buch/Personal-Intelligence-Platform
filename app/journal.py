@@ -82,7 +82,7 @@ def start(keep) -> None:
 def writing():
     """Hold the end of the journal still. Whoever moves it, or copies it, does that in here."""
     private_folder(FOLDER, "*.age")
-    return secret_store.alone(FOLDER.with_name(f"{FOLDER.name}.lock"))
+    return secret_store.alone(FOLDER / "lock")
 
 
 def publish() -> None:
@@ -123,39 +123,33 @@ def entry(journal: UUID, number: int, request: UUID, owner: UUID, workspace: UUI
             "owner": str(owner), "workspace": str(workspace), "target": str(target), "cutoff": cutoff, "prior": prior}
 
 
-def add(made: dict, recipient: str) -> str:
+def add(made: dict, recipient: str) -> None:
     """Seal one entry, then move the checkpoint. A repeat after a crash goes on with the same entry."""
     if not RECIPIENT.fullmatch(recipient):
         raise JournalError("Use the public key of the owner.")
-    number = made["number"]
+    number, final = made["number"], FOLDER / f"{made['number']:012}-{made['request']}.age"
     mark = {"journal": made["journal"], "number": number, "digest": digest(made)}
     with writing():
-        _add(made, number, mark, recipient)
-    return mark["digest"]
-
-
-def _add(made: dict, number: int, mark: dict, recipient: str) -> None:
-    known, final = latest(), FOLDER / f"{number:012}-{made['request']}.age"
-    if known == mark and final.is_file():
-        return
-    if known is None:
-        raise JournalError("The checkpoint of the journal is missing.")
-    if known != {"journal": made["journal"], "number": number - 1, "digest": made["prior"]}:
-        raise JournalError("This entry does not follow the newest one.")
-    others = [file.name for file in FOLDER.glob("*.age") if int(file.name[:12]) >= number and file != final]
-    if others:
-        raise JournalError("The journal is ahead of its checkpoint.")
-    if not final.is_file():
-        draft = FOLDER / f"{uuid4()}.draft"
-        try:
-            with draft.open("xb") as file:
-                _age("-r", recipient, input=text_of(made), stdout=file, stderr=subprocess.DEVNULL, check=True)
-                os.fsync(file.fileno())
-            with suppress(FileExistsError):
-                os.link(draft, final)  # The name appears at once with the whole entry and never replaces one.
-        finally:
-            draft.unlink(missing_ok=True)
-    secret_store.save(LATEST, json.dumps(mark).encode())
+        known = latest()
+        if known == mark and final.is_file():
+            return
+        if known is None:
+            raise JournalError("The checkpoint of the journal is missing.")
+        if known != {"journal": made["journal"], "number": number - 1, "digest": made["prior"]}:
+            raise JournalError("This entry does not follow the newest one.")
+        if any(int(file.name[:12]) >= number and file != final for file in FOLDER.glob("*.age")):
+            raise JournalError("The journal is ahead of its checkpoint.")
+        if not final.is_file():
+            draft = FOLDER / f"{uuid4()}.draft"
+            try:
+                with draft.open("xb") as file:
+                    _age("-r", recipient, input=text_of(made), stdout=file, stderr=subprocess.DEVNULL, check=True)
+                    os.fsync(file.fileno())
+                with suppress(FileExistsError):
+                    os.link(draft, final)  # The name appears at once with the whole entry and never replaces one.
+            finally:
+                draft.unlink(missing_ok=True)
+        secret_store.save(LATEST, text_of(mark))
 
 
 def read(key_file: Path, trusted: dict | None) -> list[dict]:

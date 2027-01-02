@@ -43,7 +43,9 @@ def fill(recipient, amount=3):
 
 
 def put(name, number, request, target, cutoff, prior, recipient):
-    return journal.add(journal.entry(name, number, request, *SCOPE, target, cutoff, prior), recipient)
+    made = journal.entry(name, number, request, *SCOPE, target, cutoff, prior)
+    journal.add(made, recipient)
+    return journal.digest(made)
 
 
 def refused(action, words):
@@ -57,7 +59,7 @@ def test_entries_are_sealed_and_open_in_order(keys):
     entries = journal.read(key, journal.latest())
     assert [(one["number"], one["request"], one["target"]) for one in entries] == [
         (number, str(request), str(target)) for _, number, request, target, *_ in made]
-    for file, (_, _, _, target, *_) in zip(sorted(journal.FOLDER.iterdir()), made, strict=True):
+    for file, (_, _, _, target, *_) in zip(sorted(journal.FOLDER.glob("*.age")), made, strict=True):
         assert file.suffix == ".age" and str(target).encode() not in file.read_bytes()
     refused(lambda: journal.read(other, journal.latest()), "cannot be opened")
 
@@ -66,7 +68,7 @@ def test_every_gap_shows(keys):
     """A journal that was cut is valid in itself. Only the checkpoint shows what is missing."""
     key, recipient, *_ = keys
     fill(recipient)
-    first, second, last = sorted(journal.FOLDER.iterdir())
+    first, second, last = sorted(journal.FOLDER.glob("*.age"))
     mark = journal.latest()
     refused(lambda: journal.read(key, None), "no checkpoint")
     refused(lambda: journal.read(key, {**mark, "number": 2}), "end at its checkpoint")
@@ -85,7 +87,7 @@ def test_every_gap_shows(keys):
 def test_a_repeat_after_a_crash_keeps_the_first_entry(keys, monkeypatch):
     key, recipient, *_ = keys
     made = fill(recipient, 2)
-    before = {file.name: file.read_bytes() for file in journal.FOLDER.iterdir()}
+    before = {file.name: file.read_bytes() for file in journal.FOLDER.glob("*.age")}
     assert put(*made[-1]) == journal.latest()["digest"]  # All of it was done.
     third = (JOURNAL, 3, uuid4(), uuid4(), CUTOFF, journal.latest()["digest"], recipient)
     with monkeypatch.context() as patch:  # It stops between the file and the checkpoint.
@@ -109,7 +111,7 @@ def test_only_the_next_entry_and_a_plain_key_are_taken(keys):
         refused(lambda: put(where, number, uuid4(), target, CUTOFF, before, recipient), "follow")
     for key in ("", "ssh-ed25519 AAAA", recipient.upper(), recipient + "\n", "age1tag1" + "q" * 54):
         refused(lambda: put(JOURNAL, 2, request, target, CUTOFF, prior, key), "public key")
-    assert len(list(journal.FOLDER.iterdir())) == 1
+    assert len(list(journal.FOLDER.glob("*.age"))) == 1
 
 
 def test_the_copy_never_goes_back(keys, tmp_path, monkeypatch):
@@ -136,7 +138,7 @@ def test_the_copy_never_goes_back(keys, tmp_path, monkeypatch):
         assert json.loads(place.read_bytes()) == newest
     secret_store.remove(journal.LATEST)  # A lost checkpoint does not count as no deletion at all.
     refused(journal.publish, "is missing")
-    with journal.writing(), pytest.raises(TimeoutError), secret_store.alone(tmp_path / "journal.lock", 0.2):
+    with journal.writing(), pytest.raises(TimeoutError), secret_store.alone(journal.FOLDER / "lock", 0.2):
         pass
 
 

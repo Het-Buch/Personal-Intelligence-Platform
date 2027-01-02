@@ -264,7 +264,7 @@ def test_a_restore_repeats_deletions_and_ends_authority(made, monkeypatch, tmp_p
     def last_steps():
         """The journal is still held at the last statement before the restore is kept."""
         yield from ended
-        with pytest.raises(TimeoutError), secret_store.alone(journal.FOLDER.with_name("journal.lock"), 0.2):
+        with pytest.raises(TimeoutError), secret_store.alone(journal.FOLDER / "lock", 0.2):
             pass
         held.append(True)
 
